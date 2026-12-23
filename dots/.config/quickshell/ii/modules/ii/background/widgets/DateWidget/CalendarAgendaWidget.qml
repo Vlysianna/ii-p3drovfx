@@ -1,6 +1,8 @@
 import QtQuick
 import QtQuick.Layouts
 import Qt5Compat.GraphicalEffects
+import Quickshell
+import Quickshell.Io
 import qs
 import qs.services
 import qs.modules.common
@@ -31,23 +33,60 @@ AbstractBackgroundWidget {
     readonly property int currMonth: currDate.getMonth()
     readonly property int currYear: currDate.getFullYear()
 
-    readonly property var todayEvents: {
-        if (!CalendarService.eventsAvailable || !CalendarService.events) return [];
-        let list = [];
-        let today = root.currDate;
-        if (!today) today = new Date();
-        const currentDay = today.getDate();
-        const currentMonth = today.getMonth();
-        const currentYear = today.getFullYear();
+    property var muMatches: []
+    property var selectedDate: null
+    readonly property date displayDate: root.selectedDate ?? root.currDate
 
-        for (let i = 0; i < CalendarService.events.length; i++) {
-            let evt = CalendarService.events[i];
-            let taskDate = new Date(evt.startDate);
-            if (taskDate.getDate() === currentDay && taskDate.getMonth() === currentMonth && taskDate.getFullYear() === currentYear) {
-                list.push(evt);
+    FileView {
+        id: muMatchesFile
+        path: `${Directories.state}/user/manutd_matches.json`
+        watchChanges: true
+        onLoaded: {
+            try {
+                const parsed = JSON.parse(muMatchesFile.text());
+                if (Array.isArray(parsed)) root.muMatches = parsed;
+            } catch (e) {}
+        }
+        onFileChanged: reload()
+    }
+
+    function muMatchesForDate(d: date): var {
+        if (!d || !Array.isArray(root.muMatches)) return [];
+        const key = Qt.formatDate(d, "yyyy-MM-dd");
+        return root.muMatches.filter(m => m && m.dateKey === key);
+    }
+
+    readonly property var todayEvents: {
+        let list = [];
+        let target = root.displayDate;
+        if (!target) target = new Date();
+        const currentDay = target.getDate();
+        const currentMonth = target.getMonth();
+        const currentYear = target.getFullYear();
+
+        if (CalendarService.eventsAvailable && CalendarService.events) {
+            for (let i = 0; i < CalendarService.events.length; i++) {
+                let evt = CalendarService.events[i];
+                let taskDate = new Date(evt.startDate);
+                if (taskDate.getDate() === currentDay && taskDate.getMonth() === currentMonth && taskDate.getFullYear() === currentYear) {
+                    list.push(evt);
+                }
             }
         }
         list.sort((a, b) => a.startDate - b.startDate);
+
+        const muOnDay = root.muMatchesForDate(target);
+        for (let k = 0; k < muOnDay.length; k++) {
+            const m = muOnDay[k];
+            list.push({
+                "content": `⚽ ${m.title}`,
+                "allDay": false,
+                "startDate": m.ts || target.getTime(),
+                "endDate": (m.ts || target.getTime()) + 6300000,
+                "isMuMatch": true,
+                "muDetail": `${m.time} · ${m.league}`
+            });
+        }
         return list;
     }
 
@@ -74,11 +113,15 @@ AbstractBackgroundWidget {
                     }
                 }
             }
+            const hasMu = root.muMatchesForDate(d).length > 0;
+            const disp = root.displayDate;
             list.push({
                 "date": d,
                 "dayNum": d.getDate(),
                 "isToday": d.getDate() === now.getDate() && d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear(),
-                "hasEvents": hasEvts
+                "isSelected": disp && d.getDate() === disp.getDate() && d.getMonth() === disp.getMonth() && d.getFullYear() === disp.getFullYear(),
+                "hasEvents": hasEvts,
+                "hasMuMatch": hasMu
             });
         }
         return list;
@@ -182,12 +225,12 @@ AbstractBackgroundWidget {
                         width: weekStripSection.cellWidth
                         height: 34
 
-                        // Today Circle Highlight with DropShadow
+                        // Today / Selected Circle Highlight with DropShadow
                         Item {
                             anchors.centerIn: parent
                             width: 26
                             height: 26
-                            visible: modelData.isToday
+                            visible: modelData.isToday || modelData.isSelected
 
                             DropShadow {
                                 anchors.fill: highlightCircle
@@ -202,23 +245,38 @@ AbstractBackgroundWidget {
                                 id: highlightCircle
                                 anchors.fill: parent
                                 radius: width / 2
-                                color: root.highlightCircleColor
+                                color: modelData.isSelected && !modelData.isToday
+                                    ? Appearance.colors.colSecondaryContainer
+                                    : root.highlightCircleColor
                             }
                         }
 
                         StyledText {
                             anchors.centerIn: parent
-                            anchors.verticalCenterOffset: modelData.isToday ? 0 : -2
+                            anchors.verticalCenterOffset: (modelData.isToday || modelData.isSelected) ? 0 : -2
                             text: modelData.dayNum.toString()
                             font {
                                 pixelSize: 13
-                                weight: modelData.isToday ? Font.Bold : Font.Normal
+                                weight: (modelData.isToday || modelData.isSelected) ? Font.Bold : Font.Normal
                                 family: Appearance.font.family.main
                             }
-                            color: modelData.isToday ? root.highlightTextColor : root.textColorOnBg
+                            color: modelData.isToday
+                                ? root.highlightTextColor
+                                : (modelData.isSelected ? Appearance.colors.colOnSecondaryContainer : root.textColorOnBg)
                         }
 
-                        // Event Indicator Dot below non-today days
+                        // Man Utd Match Soccer Icon Indicator
+                        MaterialSymbol {
+                            anchors.bottom: parent.bottom
+                            anchors.bottomMargin: -1
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            text: "sports_soccer"
+                            iconSize: 10
+                            color: Appearance.colors.colPrimary
+                            visible: modelData.hasMuMatch === true
+                        }
+
+                        // Regular Event Indicator Dot
                         Rectangle {
                             anchors.bottom: parent.bottom
                             anchors.bottomMargin: 1
@@ -227,7 +285,16 @@ AbstractBackgroundWidget {
                             height: 3
                             radius: 1.5
                             color: root.subtextColorOnBg
-                            visible: !modelData.isToday && modelData.hasEvents
+                            visible: !modelData.isToday && !modelData.hasMuMatch && modelData.hasEvents
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (modelData.isToday) root.selectedDate = null;
+                                else root.selectedDate = modelData.date;
+                            }
                         }
                     }
                 }
@@ -280,6 +347,7 @@ AbstractBackgroundWidget {
 
                             StyledText {
                                 text: {
+                                    if (modelData.isMuMatch && modelData.muDetail) return modelData.muDetail;
                                     if (modelData.allDay) return Translation.tr("All Day");
                                     let st = Qt.formatDateTime(new Date(modelData.startDate), "hh:mm A");
                                     let et = Qt.formatDateTime(new Date(modelData.endDate), "hh:mm A");
