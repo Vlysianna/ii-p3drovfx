@@ -208,6 +208,7 @@ PROTECTED_PATTERNS=(
     ".env"
     "*.env"
     "user/generated/*.json"
+    "user_widgets/*"
     "scripts/hyprland/workspace_arranger"
     "scripts/hyprland/workspace_profile_manager"
     "scripts/osk/osk_autoshow"
