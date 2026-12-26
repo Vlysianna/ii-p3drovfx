@@ -2218,7 +2218,7 @@ function moveToTrashFile(modelData) {
                     PathView {
                         id: carousel
                         anchors.fill: parent
-                        visible: wallpaperSelectorContent.useCarousel && count > 0
+                        visible: !wallpaperSelectorContent.onlineTabMode && !wallpaperSelectorContent.wallhavenTabMode && wallpaperSelectorContent.useCarousel && count > 0
                         model: wallpaperSelectorContent.useCarousel ? wallpaperSelectorContent.viewModel : null
 
                         readonly property real cardWidth: wallpaperSelectorContent.compactCardWidth
@@ -2571,7 +2571,7 @@ function moveToTrashFile(modelData) {
                     // The caption: the centred wallpaper's name and where it sits in the row.
                     RowLayout {
                         id: carouselCaption
-                        visible: wallpaperSelectorContent.useCarousel && carousel.count > 0
+                        visible: !wallpaperSelectorContent.onlineTabMode && !wallpaperSelectorContent.wallhavenTabMode && wallpaperSelectorContent.useCarousel && carousel.count > 0
                         anchors.horizontalCenter: parent.horizontalCenter
                         // Hung from the card rather than the row's bottom, clear of the ring
                         // and the hover grow, so it never runs into the picture.
