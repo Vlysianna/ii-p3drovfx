@@ -16,6 +16,7 @@ Item {
     property string resolution: "1080p"
     property string colorGroup: ""
     property int columns: 4
+    property bool compact: false
     property real previewCellAspectRatio: 4 / 3
     property var hoveredItem: null
     property string downloadingId: ""
@@ -210,13 +211,14 @@ Item {
         anchors.fill: parent
         visible: !root.missingKey && wallpaperModel.count > 0
 
-        cellWidth: width / root.columns
-        cellHeight: cellWidth / root.previewCellAspectRatio
+        flow: root.compact ? GridView.FlowTopToBottom : GridView.FlowLeftToRight
+        cellWidth: root.compact ? Math.round(height * root.previewCellAspectRatio) : width / root.columns
+        cellHeight: root.compact ? height : cellWidth / root.previewCellAspectRatio
         interactive: true
         clip: true
         keyNavigationWraps: true
         boundsBehavior: Flickable.StopAtBounds
-        bottomMargin: 56
+        bottomMargin: root.compact ? 0 : 56
 
         ScrollBar.vertical: StyledScrollBar {}
         TouchpadScrollHandler { flickable: grid }

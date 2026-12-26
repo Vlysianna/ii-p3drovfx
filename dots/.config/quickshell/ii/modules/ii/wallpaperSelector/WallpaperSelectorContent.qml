@@ -150,8 +150,8 @@ MouseArea {
     property string onlineProvider: "wallhaven" // "wallhaven" | "blapples" | "naive" | "unsplash" | "pexels"
     property string onlineResolution: "1080p" // "1080p" | "2K" | "4K"
     property string onlineColorGroup: ""
-    readonly property bool onlineTabMode: !compact && onlineSource === "online"
-    readonly property bool wallhavenTabMode: !compact && onlineSource === "wallhaven"
+    readonly property bool onlineTabMode: onlineSource === "online"
+    readonly property bool wallhavenTabMode: onlineSource === "wallhaven"
     readonly property bool localMode: !favMode && !browserMode && !onlineTabMode && !wallhavenTabMode
     readonly property bool localSearchActive: localMode && Wallpapers.searchQuery.trim().length > 0
     readonly property bool browserSearchActive: browserMode && WallpaperBrowser.currentSearchTags.length > 0
@@ -1238,9 +1238,9 @@ function moveToTrashFile(modelData) {
                         }
                     }
 
-                    // Source switcher: Local | Online | Wallhaven (full selector only)
+                    // Source switcher: Local | Online | Wallhaven
                     Rectangle {
-                        visible: !wallpaperSelectorContent.compact
+                        visible: true
                         implicitWidth: sourceSwitchRow.implicitWidth + 8
                         implicitHeight: addressBar.implicitHeight
                         radius: wallpaperGridBackground.radius - 4
@@ -1795,6 +1795,7 @@ function moveToTrashFile(modelData) {
                         id: onlineGrid
                         anchors.fill: parent
                         visible: wallpaperSelectorContent.onlineTabMode
+                        compact: wallpaperSelectorContent.compact
                         provider: wallpaperSelectorContent.onlineProvider
                         resolution: wallpaperSelectorContent.onlineResolution
                         colorGroup: wallpaperSelectorContent.onlineColorGroup
@@ -1808,6 +1809,7 @@ function moveToTrashFile(modelData) {
                         id: wallhavenGrid
                         anchors.fill: parent
                         visible: wallpaperSelectorContent.wallhavenTabMode
+                        compact: wallpaperSelectorContent.compact
                         columns: wallpaperSelectorContent.columns
                         previewCellAspectRatio: wallpaperSelectorContent.previewCellAspectRatio
                         useDarkMode: wallpaperSelectorContent.useDarkMode
