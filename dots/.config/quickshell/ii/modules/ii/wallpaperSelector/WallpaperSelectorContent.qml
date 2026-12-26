@@ -86,11 +86,18 @@ MouseArea {
     readonly property real compactPadding: 8
     // Carousel: the centred card and a neighbour and a half on each side, never
     // narrower than the plain row.
-    readonly property real contentTargetWidth: 2 * compactPadding + (useCarousel
+    readonly property bool showColorStrip: (onlineTabMode && (onlineProvider === "blapples" || onlineProvider === "naive")) || wallhavenTabMode
+    readonly property real colorStripHeight: showColorStrip ? 34 : 0
+    readonly property real onlineExpandedGridHeight: Math.round(3 * (compactBaseCellWidth / previewCellAspectRatio)) + 16
+    readonly property real contentTargetWidth: 2 * compactPadding + (useCarousel && !onlineTabMode && !wallhavenTabMode
         ? Math.max(3 * compactCardWidth, wallpaperSelectorContent.columns * compactCellWidth)
         : wallpaperSelectorContent.columns * compactCellWidth)
     readonly property real contentTargetHeight: compactAddressRowHeight
-        + (useCarousel ? compactRowHeight : compactCellHeight) + 2 * compactPadding
+        + colorStripHeight
+        + ((onlineTabMode || wallhavenTabMode)
+            ? onlineExpandedGridHeight
+            : (useCarousel ? compactRowHeight : compactCellHeight))
+        + 2 * compactPadding
     /** The address row is fixed: it never animates. */
     readonly property real compactAddressRowHeight: Appearance.sizes.toolbarHeight + 8
 
@@ -1654,6 +1661,100 @@ function moveToTrashFile(modelData) {
                             text: favFolderBtn.isCurrentFolderFavorited ? Translation.tr("Remove folder from Favourites") : Translation.tr("Add folder to Favourites")
                         }
                     }
+                }
+
+                // Quick 9-color filter strip for Wallhaven, Blapples & NA-ive
+                RowLayout {
+                    visible: wallpaperSelectorContent.showColorStrip
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 8
+                    Layout.rightMargin: 8
+                    Layout.bottomMargin: 2
+                    implicitHeight: 28
+                    spacing: 8
+
+                    StyledText {
+                        text: Translation.tr("Color")
+                        font.pixelSize: Appearance.font.pixelSize.smaller
+                        color: Appearance.colors.colSubtext
+                    }
+
+                    Repeater {
+                        model: [
+                            { key: "red", hex: "#cc2222", name: "Red", q: "cc0000" },
+                            { key: "orange", hex: "#e67300", name: "Orange", q: "ff6600" },
+                            { key: "yellow", hex: "#d4b828", name: "Yellow", q: "cccc33" },
+                            { key: "green", hex: "#5a9a18", name: "Green", q: "669900" },
+                            { key: "cyan", hex: "#2db3b3", name: "Cyan", q: "66cccc" },
+                            { key: "blue", hex: "#1a75d1", name: "Blue", q: "0066cc" },
+                            { key: "purple", hex: "#7a3fb5", name: "Purple", q: "663399" },
+                            { key: "brown", hex: "#8c5a2b", name: "Brown", q: "996633" },
+                            { key: "grayscale", hex: "#888888", name: "Grayscale", q: "999999" }
+                        ]
+                        delegate: Item {
+                            required property var modelData
+                            readonly property bool isActive: wallpaperSelectorContent.wallhavenTabMode
+                                ? WallhavenSearch.colors === modelData.q
+                                : wallpaperSelectorContent.onlineColorGroup === modelData.key
+
+                            implicitWidth: 22
+                            implicitHeight: 22
+
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: isActive ? 20 : 15
+                                height: width
+                                radius: width / 2
+                                color: modelData.hex
+                                border.width: isActive ? 2 : 1
+                                border.color: isActive ? Appearance.colors.colOnLayer0 : Qt.rgba(1, 1, 1, 0.25)
+
+                                Behavior on width {
+                                    NumberAnimation { duration: 150; easing.type: Easing.OutCubic }
+                                }
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (wallpaperSelectorContent.wallhavenTabMode) {
+                                        WallhavenSearch.setColor(modelData.q);
+                                    } else {
+                                        wallpaperSelectorContent.onlineColorGroup =
+                                            wallpaperSelectorContent.onlineColorGroup === modelData.key ? "" : modelData.key;
+                                    }
+                                }
+                            }
+                            StyledToolTip { text: modelData.name }
+                        }
+                    }
+
+                    RippleButton {
+                        visible: wallpaperSelectorContent.wallhavenTabMode
+                            ? WallhavenSearch.colors.length > 0
+                            : wallpaperSelectorContent.onlineColorGroup.length > 0
+                        implicitHeight: 22
+                        implicitWidth: clrColorTxt.implicitWidth + 14
+                        buttonRadius: Appearance.rounding.full
+                        colBackground: Appearance.colors.colLayer2
+                        colBackgroundHover: Appearance.colors.colLayer2Hover
+                        onClicked: {
+                            if (wallpaperSelectorContent.wallhavenTabMode) WallhavenSearch.setColor("");
+                            else wallpaperSelectorContent.onlineColorGroup = "";
+                        }
+
+                        StyledText {
+                            id: clrColorTxt
+                            anchors.centerIn: parent
+                            text: Translation.tr("Clear")
+                            font.pixelSize: Appearance.font.pixelSize.smaller - 1
+                            color: Appearance.colors.colOnLayer2
+                        }
+                    }
+
+                    Item { Layout.fillWidth: true }
                 }
 
                 Item {

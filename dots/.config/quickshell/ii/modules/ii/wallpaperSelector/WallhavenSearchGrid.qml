@@ -74,13 +74,7 @@ Item {
 
     StyledIndeterminateProgressBar {
         visible: WallhavenSearch.fetching
-        anchors {
-            top: parent.top
-            left: parent.left
-            right: parent.right
-            leftMargin: 4
-            rightMargin: 4
-        }
+        anchors { top: parent.top; left: parent.left; right: parent.right; leftMargin: 4; rightMargin: 4 }
         z: 10
     }
 
@@ -95,26 +89,23 @@ Item {
             MaterialSymbol {
                 Layout.alignment: Qt.AlignHCenter
                 text: WallhavenSearch.lastError ? "error_outline" : "image_search"
-                iconSize: 48
+                iconSize: 44
                 color: Appearance.colors.colSubtext
             }
-
             StyledText {
                 Layout.alignment: Qt.AlignHCenter
                 text: WallhavenSearch.lastError || Translation.tr("No wallpapers found")
                 font.pixelSize: Appearance.font.pixelSize.larger
                 color: Appearance.colors.colSubtext
             }
-
             RippleButton {
                 Layout.alignment: Qt.AlignHCenter
-                implicitHeight: 36
+                implicitHeight: 34
                 implicitWidth: 110
                 buttonRadius: Appearance.rounding.full
                 colBackground: Appearance.colors.colPrimary
                 colBackgroundHover: Appearance.colors.colPrimaryHover
                 onClicked: WallhavenSearch.browse("toplist")
-
                 StyledText {
                     anchors.centerIn: parent
                     text: Translation.tr("Browse Top")
@@ -130,27 +121,17 @@ Item {
         anchors.fill: parent
         visible: WallhavenSearch.currentResults.length > 0
 
-        flow: root.compact ? GridView.FlowTopToBottom : GridView.FlowLeftToRight
-        cellWidth: root.compact ? Math.round(height * root.previewCellAspectRatio) : width / root.columns
-        cellHeight: root.compact ? height : cellWidth / root.previewCellAspectRatio
+        flow: GridView.FlowLeftToRight
+        cellWidth: width / root.columns
+        cellHeight: cellWidth / root.previewCellAspectRatio
         interactive: true
         clip: true
         keyNavigationWraps: true
         boundsBehavior: Flickable.StopAtBounds
-        bottomMargin: root.compact ? 0 : 56
+        bottomMargin: 16
 
-        ScrollBar.vertical: StyledScrollBar { visible: !root.compact }
+        ScrollBar.vertical: StyledScrollBar {}
         TouchpadScrollHandler { flickable: grid }
-
-        WheelHandler {
-            enabled: root.compact
-            orientation: Qt.Vertical
-            onWheel: event => {
-                const delta = event.angleDelta.y !== 0 ? event.angleDelta.y : event.angleDelta.x
-                grid.contentX = Math.max(0, Math.min(Math.max(0, grid.contentWidth - grid.width), grid.contentX - delta * 1.4))
-                event.accepted = true
-            }
-        }
 
         model: WallhavenSearch.currentResults
         currentIndex: -1
@@ -170,7 +151,7 @@ Item {
 
             Rectangle {
                 anchors.fill: parent
-                anchors.margins: Appearance.sizes.wallpaperSelectorItemMargins
+                anchors.margins: 6
                 radius: Appearance.rounding.normal
                 color: Appearance.colors.colLayer2
                 clip: true
@@ -185,6 +166,10 @@ Item {
                     asynchronous: true
                     cache: true
                     smooth: true
+                    scale: cellItem.isHovered ? 1.04 : 1.0
+                    Behavior on scale {
+                        NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
+                    }
                 }
 
                 Rectangle {
@@ -202,11 +187,7 @@ Item {
                 // Installed badge (top-left)
                 Rectangle {
                     visible: cellItem.isInstalled
-                    anchors {
-                        top: parent.top
-                        left: parent.left
-                        margins: 8
-                    }
+                    anchors { top: parent.top; left: parent.left; margins: 8 }
                     implicitWidth: installedRow.implicitWidth + 12
                     implicitHeight: 22
                     radius: Appearance.rounding.full
@@ -223,7 +204,7 @@ Item {
                         }
                         StyledText {
                             text: Translation.tr("Installed")
-                            font.pixelSize: Appearance.font.pixelSize.smaller
+                            font.pixelSize: Appearance.font.pixelSize.smaller - 1
                             font.weight: Font.Medium
                             color: Appearance.colors.colOnPrimaryContainer
                         }
@@ -233,21 +214,17 @@ Item {
                 // Resolution badge (top-right)
                 Rectangle {
                     visible: (modelData.resolution ?? "") !== ""
-                    anchors {
-                        top: parent.top
-                        right: parent.right
-                        margins: 8
-                    }
+                    anchors { top: parent.top; right: parent.right; margins: 8 }
                     implicitWidth: resText.implicitWidth + 10
                     implicitHeight: 20
-                    radius: Appearance.rounding.small
-                    color: Appearance.colors.colScrim
+                    radius: Appearance.rounding.full
+                    color: Qt.rgba(0, 0, 0, 0.58)
 
                     StyledText {
                         id: resText
                         anchors.centerIn: parent
                         text: modelData.resolution || ""
-                        font.pixelSize: Appearance.font.pixelSize.smaller - 1
+                        font.pixelSize: Appearance.font.pixelSize.smaller - 2
                         color: "#ffffff"
                     }
                 }
@@ -255,7 +232,7 @@ Item {
                 Rectangle {
                     anchors.fill: parent
                     visible: cellItem.isBusy
-                    color: Appearance.colors.colScrim
+                    color: Qt.rgba(0, 0, 0, 0.55)
                     MaterialSymbol {
                         anchors.centerIn: parent
                         text: "downloading"
@@ -275,66 +252,73 @@ Item {
                     }
                 }
 
+                // Smooth bottom gradient overlay with Download & Apply pill buttons
                 Rectangle {
-                    visible: cellItem.isHovered || cellItem.isCurrent
-                    anchors {
-                        left: parent.left
-                        right: parent.right
-                        bottom: parent.bottom
-                        margins: 6
+                    anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+                    height: 54
+                    opacity: (cellItem.isHovered || cellItem.isCurrent) ? 1.0 : 0.0
+                    visible: opacity > 0.01
+                    Behavior on opacity {
+                        NumberAnimation { duration: 160; easing.type: Easing.OutCubic }
                     }
-                    height: 34
-                    radius: Appearance.rounding.small
-                    color: Appearance.colors.colLayer1
+                    gradient: Gradient {
+                        GradientStop { position: 0.0; color: "transparent" }
+                        GradientStop { position: 0.45; color: Qt.rgba(0, 0, 0, 0.55) }
+                        GradientStop { position: 1.0; color: Qt.rgba(0, 0, 0, 0.85) }
+                    }
 
                     RowLayout {
-                        anchors.fill: parent
-                        anchors.margins: 4
-                        spacing: 4
+                        anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 8 }
+                        spacing: 6
 
-                        StyledText {
-                            Layout.fillWidth: true
-                            Layout.leftMargin: 4
-                            text: modelData.id || ""
-                            elide: Text.ElideRight
-                            font.pixelSize: Appearance.font.pixelSize.smaller
-                            color: Appearance.colors.colOnLayer1
-                        }
+                        Item { Layout.fillWidth: true }
 
                         RippleButton {
                             id: dlBtn
-                            implicitWidth: 28
+                            implicitWidth: dlRow.implicitWidth + 14
                             implicitHeight: 26
-                            buttonRadius: Appearance.rounding.small
-                            colBackground: Appearance.colors.colLayer2
-                            colBackgroundHover: Appearance.colors.colLayer2Hover
+                            buttonRadius: Appearance.rounding.full
+                            colBackground: Qt.rgba(1, 1, 1, 0.16)
+                            colBackgroundHover: Qt.rgba(1, 1, 1, 0.28)
                             onClicked: root.downloadOnly(modelData)
 
-                            MaterialSymbol {
+                            RowLayout {
+                                id: dlRow
                                 anchors.centerIn: parent
-                                text: "download"
-                                iconSize: 16
-                                color: Appearance.colors.colOnLayer2
+                                spacing: 4
+                                MaterialSymbol { text: "download"; iconSize: 14; color: "#ffffff" }
+                                StyledText {
+                                    text: Translation.tr("Save")
+                                    font.pixelSize: Appearance.font.pixelSize.smaller - 1
+                                    font.weight: Font.Medium
+                                    color: "#ffffff"
+                                }
                             }
-                            StyledToolTip { text: Translation.tr("Download to Wallpapers folder") }
+                            StyledToolTip { text: Translation.tr("Download to ~/Pictures/Wallpapers") }
                         }
 
                         RippleButton {
                             id: applyBtn
-                            implicitWidth: 28
+                            implicitWidth: apRow.implicitWidth + 14
                             implicitHeight: 26
-                            buttonRadius: Appearance.rounding.small
+                            buttonRadius: Appearance.rounding.full
                             colBackground: Appearance.colors.colPrimary
                             colBackgroundHover: Appearance.colors.colPrimaryHover
                             onClicked: root.downloadAndApply(modelData)
 
-                            MaterialSymbol {
+                            RowLayout {
+                                id: apRow
                                 anchors.centerIn: parent
-                                text: "wallpaper"
-                                iconSize: 16
-                                color: Appearance.colors.colOnPrimary
+                                spacing: 4
+                                MaterialSymbol { text: "wallpaper"; iconSize: 14; color: Appearance.colors.colOnPrimary }
+                                StyledText {
+                                    text: Translation.tr("Apply")
+                                    font.pixelSize: Appearance.font.pixelSize.smaller - 1
+                                    font.weight: Font.DemiBold
+                                    color: Appearance.colors.colOnPrimary
+                                }
                             }
-                            StyledToolTip { text: Translation.tr("Install & Apply") }
+                            StyledToolTip { text: Translation.tr("Install & Apply wallpaper") }
                         }
                     }
                 }
