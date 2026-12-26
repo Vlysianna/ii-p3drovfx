@@ -16,6 +16,8 @@ Singleton {
     id: root
 
     // ── Settings lifecycle & navigation ──────────────────────────────────────
+    // IslandPolicy checks the bar in both centered and floating modes.
+    readonly property bool barEnabled: ShellModePolicy.barEnabled
     property bool settingsOpen: false
     property bool settingsSuspendedForScreenshot: false
     property string settingsPendingPageName: ""
@@ -201,6 +203,11 @@ Singleton {
         root._shellIpc(target ? ["gallery", "openPath", target] : ["gallery", "open"]);
     }
 
+    function openVideoApp(path = ""): void {
+        const target = String(path ?? "");
+        root._shellIpc(target ? ["video", "openPath", target] : ["video", "open"]);
+    }
+
     function openTextEditorApp(path = ""): void {
         const target = String(path ?? "");
         root._shellIpc(["texteditor", "open", target]);
@@ -225,6 +232,11 @@ Singleton {
     function openProgramsApp(desktopId = ""): void {
         const id = String(desktopId ?? "");
         root._shellIpc(id ? ["programsApp", "uninstall", id] : ["programsApp", "open"]);
+    }
+
+    function openMonitorApp(page = ""): void {
+        const p = String(page ?? "");
+        root._shellIpc(p ? ["monitorApp", "openPage", p] : ["monitorApp", "open"]);
     }
 
     function openWeatherApp(page = ""): void {

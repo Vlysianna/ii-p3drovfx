@@ -292,10 +292,12 @@ Singleton {
         let configParts = [];
         if (activeRgb !== "") {
             let hyprActive = "rgba(" + activeRgb + "AA)";
-            generalParts.push("['col.active_border'] = '" + hyprActive + "'");
-            configParts.push("group = { ['col.border_active'] = '" + hyprActive + "', groupbar = { ['col.active'] = '" + hyprActive + "' } }");
+            if (root.bordersManaged)
+                generalParts.push("['col.active_border'] = '" + hyprActive + "'");
+            configParts.push("group = { " + (root.bordersManaged ? "['col.border_active'] = '" + hyprActive + "', " : "")
+                + "groupbar = { ['col.active'] = '" + hyprActive + "' } }");
         }
-        if (inactiveRgb !== "") {
+        if (inactiveRgb !== "" && root.bordersManaged) {
             generalParts.push("['col.inactive_border'] = 'rgba(" + inactiveRgb + "55)'");
         }
         if (generalParts.length > 0) {
@@ -309,7 +311,7 @@ Singleton {
         if (configParts.length > 0) {
             script += "hl.config({ " + configParts.join(", ") + " }) ";
         }
-        if (pinnedRgb !== "") {
+        if (pinnedRgb !== "" && root.bordersManaged) {
             script += "hl.window_rule({ name = 'ii:colors:pinned-border', match = { pin = true }, border_color = 'rgba(" + pinnedRgb + "AA) rgba(" + pinnedRgb + "77)' })";
         }
         if (script === "" || root._isSettingsApp)
@@ -318,6 +320,10 @@ Singleton {
     }
 
     function pushBorderSize(): void {
+        if (!root.bordersManaged) {
+            borderSizeProbe.running = true;
+            return;
+        }
         if (root._isSettingsApp)
             return;
         Quickshell.execDetached(["hyprctl", "eval", "hl.config({ general = { border_size = " + (root.borderless ? "0" : root.borderWidth) + " } })"]);
@@ -338,6 +344,34 @@ Singleton {
     onHyprlandColorsKeyChanged: {
         if (Config.ready) {
             hyprctlBorderTimer.restart();
+        }
+    }
+
+    /// Off: border width and colours belong to the user's own Lua and are never sent.
+    readonly property bool bordersManaged: Config.options?.appearance?.bordersManaged ?? true
+    onBordersManagedChanged: {
+        // Not the config's first load.
+        if (!Config.ready)
+            return;
+        if (root.bordersManaged)
+            root.applyHyprlandBorder();
+        else if (!root._isSettingsApp) // What was already sent stays until the files are read again.
+            Quickshell.execDetached(["hyprctl", "reload"]);
+        else
+            borderSizeProbe.running = true;
+    }
+    /// The width windows really have, for whoever measures around them.
+    property int _userBorderSize: 0
+    readonly property int hyprlandBorderSize: !root.bordersManaged ? root._userBorderSize : root.borderless ? 0 : root.borderWidth
+    Process {
+        id: borderSizeProbe
+        command: ["hyprctl", "-j", "getoption", "general:border_size"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    root._userBorderSize = Number(JSON.parse(text).int) || 0;
+                } catch (e) {}
+            }
         }
     }
 
@@ -365,6 +399,21 @@ Singleton {
             { panels: 1 - Math.max(root.backgroundTransparency, root.contentTransparency), widgets: root.widgetBackgroundAlpha });
     }
     onBlurConfigScriptChanged: root.scheduleBlurUpdate()
+    // The dock's widgets and icons follow Liquid Glass. The compositor draws the lens behind
+    // the whole dock; these are the see-through surfaces that let it show, and their rim.
+    readonly property bool dockGlassOn: (Config.options.appearance.liquidGlass?.enable ?? false)
+        && (Config.options.appearance.transparency?.enable ?? false)
+    readonly property bool dockGlassWidgets: root.dockGlassOn && (Config.options.dock.glass?.widgets ?? false)
+    readonly property bool dockGlassIcons: root.dockGlassOn && (Config.options.dock.glass?.icons ?? false)
+    readonly property real dockGlassTint: Math.max(0, Math.min(1, Config.options.dock.glass?.tint ?? 0.3))
+    // The panels' own light settings.
+    readonly property real dockGlassEdgeLight: Math.max(0, Math.min(1, Config.options.appearance.liquidGlass?.edgeLight ?? 0.5))
+    readonly property real dockGlassSplay: Math.max(0, Math.min(1, Config.options.appearance.liquidGlass?.splay ?? 0.5))
+    // Lifted off the dock's body towards its ink, so a tile reads as a second sheet of glass.
+    readonly property color dockGlassBase: ColorUtils.mix(root.colors.colLayer0Base, root.colors.colOnLayer0, 0.84)
+    readonly property color dockGlassFill: ColorUtils.applyAlpha(root.dockGlassBase, root.dockGlassTint)
+    readonly property color dockGlassInk: root.colors.colOnLayer0
+
     property bool _liquidGlassAutoloaded: false
     Process {
         id: liquidGlassAutoloadProcess
@@ -726,6 +775,8 @@ Singleton {
             Quickshell.execDetached(["hyprctl", "eval", "hl.config({ general = { gaps_out = '" + Config.options.appearance.gapsOut + "' } })"]);
         }
 
+        if (!(Config.options.appearance.appLaunchAnimation?.managed ?? true))
+            return;
         let wsStyle = (Config.options.background?.parallax?.vertical ?? false) ? "slidevert" : "slide";
         Quickshell.execDetached(["hyprctl", "eval", "hl.animation({ leaf = 'workspaces', enabled = true, speed = 7, bezier = 'menu_decel', style = '" + wsStyle + "' })"]);
     }
@@ -1260,6 +1311,11 @@ Singleton {
         property real wallpaperSelectorSortDialogWidth: 280
         property real wallpaperSelectorItemMargins: 8
         property real wallpaperSelectorItemPadding: 6
+        // Where the widget corner slider ends: a full circle for a square widget.
+        readonly property int dockMaxWidgetRadius: Math.max(30, Math.ceil(dockButtonSize / 2))
+        // The tightest icon spacing that still leaves 2 px between neighbours (DockContent).
+        readonly property int dockMinIconSpacing: 2 - 2 * Math.max(1, Math.round((Config.options?.dock.height ?? 60) * 0.2) - 2)
+        readonly property real dockIconSpacing: Math.max(dockMinIconSpacing, Config.options?.dock.iconSpacing ?? 0)
         property int dockButtonSize: Math.round((Config.options?.dock.height ?? 60) * 0.85)
     }
 

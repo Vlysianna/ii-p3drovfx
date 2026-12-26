@@ -33,11 +33,13 @@ Singleton {
             email: ["email", "e-mail", "gmail", "mail", "inbox", "correio"],
             calendar: ["calendar", "calendario", "calendário", "timetable", "agenda", "schedule", "events", "eventos", "horario", "horário"],
             gallery: ["gallery", "galeria", "photos", "fotos", "images", "imagens", "videos", "vídeos", "albums", "álbuns", "media", "midia", "mídia"],
+            video: ["video", "videos", "vídeo", "player", "filme", "filmes", "movie", "movies", "mpv", "watch", "assistir", "série", "reprodutor"],
             music: ["ii music", "música", "musica", "youtube music", "ytmusic", "playlist", "player"],
             camera: ["camera", "câmera", "webcam", "photo", "foto", "capture", "capturar", "video", "vídeo", "record", "gravar", "selfie"],
             filemanager: ["file manager", "files", "arquivos", "gerenciador de arquivos", "explorer", "explorador", "folders", "pastas", "directories", "diretorios"],
             calculator: ["calculator", "calculadora", "calc", "math", "convert", "units", "conversor"],
             programs: ["programs", "programas", "installed apps", "apps instalados", "uninstall", "desinstalar", "remove app", "remover", "packages", "pacotes"],
+            monitor: ["system monitor", "monitor do sistema", "task manager", "gerenciador de tarefas", "processes", "processos", "cpu", "processor", "processador", "memory", "memória", "ram", "gpu", "npu", "disk", "disco", "network usage", "uso de rede", "battery", "bateria", "resources", "recursos", "hardware", "fastfetch", "neofetch", "services", "serviços", "startup", "inicialização", "htop", "btop"],
             weather: ["weather", "clima", "tempo", "previsao", "previsão", "forecast", "chuva", "rain", "air quality", "qualidade do ar"]
         };
         return base.concat(extras[action.id] ?? []);
@@ -57,7 +59,19 @@ Singleton {
             searchable: true,
             enabled: () => true
         },
-        { id: "clock", name: "Clock", icon: "alarm", category: "shell", searchable: true, enabled: () => Config.options.clockApp?.enable ?? true },
+        {
+            id: "clock",
+            name: "Clock",
+            icon: "alarm",
+            customLogo: `file://${FileUtils.trimFileProtocol(Directories.state)}/user/generated/apps/ii-clock.png`,
+            customLogoFallback: `file://${Quickshell.shellPath("assets/icons/ii-clock.svg")}`,
+            customMonoLogo: `file://${FileUtils.trimFileProtocol(Directories.state)}/user/generated/apps/ii-clock-mono.png`,
+            customMonoLogoFallback: `file://${Quickshell.shellPath("assets/icons/ii-clock-symbolic.svg")}`,
+            customIiPackLogo: `file://${FileUtils.trimFileProtocol(Directories.state)}/user/generated/apps/ii-clock-iipack.png`,
+            category: "shell",
+            searchable: true,
+            enabled: () => Config.options.clockApp?.enable ?? true
+        },
         { id: "easyEffects", name: "EasyEffects", icon: "graphic_eq", category: "shell", searchable: true, enabled: () => Config.options.easyEffects?.appEnable ?? true },
         {
             id: "email",
@@ -97,6 +111,19 @@ Singleton {
             category: "shell",
             searchable: true,
             enabled: () => Config.options.galleryApp?.enable ?? true
+        },
+        {
+            id: "video",
+            name: "Video",
+            icon: "movie",
+            customLogo: `file://${FileUtils.trimFileProtocol(Directories.state)}/user/generated/apps/ii-video.png`,
+            customLogoFallback: `file://${Quickshell.shellPath("assets/icons/ii-video.svg")}`,
+            customMonoLogo: `file://${FileUtils.trimFileProtocol(Directories.state)}/user/generated/apps/ii-video-mono.png`,
+            customMonoLogoFallback: `file://${Quickshell.shellPath("assets/icons/ii-video-symbolic.svg")}`,
+            customIiPackLogo: `file://${FileUtils.trimFileProtocol(Directories.state)}/user/generated/apps/ii-video-iipack.png`,
+            category: "shell",
+            searchable: true,
+            enabled: () => Config.options.videoApp?.enable ?? true
         },
         {
             id: "camera",
@@ -178,11 +205,36 @@ Singleton {
             searchable: true,
             enabled: () => Config.options.programsApp?.enable ?? true
         },
-        { id: "weather", name: "Weather", icon: "partly_cloudy_day", category: "shell", searchable: true, enabled: () => Config.options.weatherApp?.enable ?? true }
+        {
+            id: "monitor",
+            name: "System Monitor",
+            icon: "monitoring",
+            customLogo: `file://${FileUtils.trimFileProtocol(Directories.state)}/user/generated/apps/ii-monitor.png`,
+            customLogoFallback: `file://${Quickshell.shellPath("assets/icons/ii-monitor.svg")}`,
+            customMonoLogo: `file://${FileUtils.trimFileProtocol(Directories.state)}/user/generated/apps/ii-monitor-mono.png`,
+            customMonoLogoFallback: `file://${Quickshell.shellPath("assets/icons/ii-monitor-symbolic.svg")}`,
+            customIiPackLogo: `file://${FileUtils.trimFileProtocol(Directories.state)}/user/generated/apps/ii-monitor-iipack.png`,
+            category: "shell",
+            searchable: true,
+            enabled: () => Config.options.monitorApp?.enable ?? true
+        },
+        {
+            id: "weather",
+            name: "Weather",
+            icon: "partly_cloudy_day",
+            customLogo: `file://${FileUtils.trimFileProtocol(Directories.state)}/user/generated/apps/ii-weather.png`,
+            customLogoFallback: `file://${Quickshell.shellPath("assets/icons/ii-weather.svg")}`,
+            customMonoLogo: `file://${FileUtils.trimFileProtocol(Directories.state)}/user/generated/apps/ii-weather-mono.png`,
+            customMonoLogoFallback: `file://${Quickshell.shellPath("assets/icons/ii-weather-symbolic.svg")}`,
+            customIiPackLogo: `file://${FileUtils.trimFileProtocol(Directories.state)}/user/generated/apps/ii-weather-iipack.png`,
+            category: "shell",
+            searchable: true,
+            enabled: () => Config.options.weatherApp?.enable ?? true
+        }
     ]
 
     /// The shell's own windowed apps. Search lists them as apps rather than as actions.
-    readonly property var appIds: ["notes", "clock", "easyEffects", "usage", "modes", "email", "calendar", "gallery", "camera", "music", "filemanager", "texteditor", "vitals", "weather", "calculator", "programs"]
+    readonly property var appIds: ["notes", "clock", "easyEffects", "usage", "modes", "email", "calendar", "gallery", "video", "camera", "music", "filemanager", "texteditor", "vitals", "weather", "calculator", "programs", "monitor"]
 
     function themedLogos(actionId) {
         const url = Config.appIconUrl(actionId);
@@ -234,6 +286,10 @@ Singleton {
             GlobalStates.openGalleryApp("");
             return;
         }
+        if (actionId === "video") {
+            GlobalStates.openVideoApp("");
+            return;
+        }
         if (actionId === "music") {
             GlobalStates.openMusicApp();
             return;
@@ -260,6 +316,10 @@ Singleton {
         }
         if (actionId === "programs") {
             GlobalStates.openProgramsApp("");
+            return;
+        }
+        if (actionId === "monitor") {
+            GlobalStates.openMonitorApp("");
             return;
         }
 

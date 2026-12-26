@@ -311,7 +311,7 @@ Singleton {
     function openCalendarDashboard(fn = "openDashboard", arg = ""): void {
         if (!(Config.options?.calendarApp?.enable ?? true))
             return;
-        const functions = { openDashboard: "", openSpace: "space:", openTask: "task:", openHabit: "habit:" };
+        const functions = { openDashboard: "", openSpace: "space:", openTask: "task:", openHabit: "habit:", openDates: "dates:" };
         const cleanFn = Object.prototype.hasOwnProperty.call(functions, fn) ? fn : "openDashboard";
         const cleanArg = String(arg ?? "").trim();
         const target = cleanFn === "openDashboard" ? (cleanArg || "overview") : functions[cleanFn] + cleanArg;
@@ -352,6 +352,18 @@ Singleton {
             "ENTRY=\"$1\"; TAB=\"$2\"; qs -p \"$ENTRY\" ipc call gallery open \"$TAB\" >/dev/null 2>&1 || { " + launchScript + "; }",
             "--", entry, cleanTab
         ]);
+    }
+
+    function openVideoApp(path = ""): void {
+        if (!(Config.options?.videoApp?.enable ?? true))
+            return;
+        const launcher = Quickshell.shellPath("scripts/video/launch.sh");
+        const cleanPath = String(path ?? "").trim();
+        const floating = Config.options?.videoApp?.openFloating ?? true;
+        const args = [launcher, floating ? "--floating" : "--tiling"];
+        if (cleanPath.length > 0)
+            args.push("--", cleanPath);
+        Quickshell.execDetached(args);
     }
 
     function openMusicApp(): void {
@@ -518,6 +530,42 @@ Singleton {
         Quickshell.execDetached([
             "bash", "-c",
             "ENTRY=\"$1\"; qs -p \"$ENTRY\" ipc call programs quit >/dev/null 2>&1 || qs -c ii ipc call programsApp open >/dev/null 2>&1",
+            "--", entry
+        ]);
+    }
+
+    /// Standalone ii System Monitor (apps/monitor.qml). Runs in its own qs -p process so closing it
+    /// returns 100% of its memory to the OS and stops its readings. `page` is one of its pages:
+    /// home, proc, cpu, mem, gpu, npu, disk, net, bat, hw, sys.
+    function openMonitorApp(page = ""): void {
+        if (!(Config.options?.monitorApp?.enable ?? true))
+            return;
+        const entry = Quickshell.shellPath("apps/monitor.qml");
+        const id = /^[a-z]+$/.test(String(page ?? "")) ? String(page) : "";
+        const floating = Config.options?.monitorApp?.openFloating ?? true;
+        const plain = "II_MONITOR_PAGE=\"$2\" setsid -f qs -p \"$ENTRY\" >/dev/null 2>&1 </dev/null";
+        const launchScript = floating
+            ? "hyprctl dispatch \"hl.dsp.exec_cmd(\\\"[float; center] env II_MONITOR_PAGE=$2 qs -p $ENTRY\\\")\" 2>/dev/null | grep -qi '^ok' || hyprctl dispatch exec \"[float; center] env II_MONITOR_PAGE=$2 qs -p $ENTRY\" 2>/dev/null | grep -qi '^ok' || " + plain
+            : plain;
+        const reuse = id.length > 0 ? "ipc call monitor page \"$2\"" : "ipc call monitor open";
+        Quickshell.execDetached([
+            "bash", "-c",
+            "ENTRY=\"$1\"; qs -p \"$ENTRY\" " + reuse + " >/dev/null 2>&1 || { " + launchScript + "; }",
+            "--", entry, id
+        ]);
+    }
+
+    function closeMonitorApp(): void {
+        Quickshell.execDetached(["qs", "-p", Quickshell.shellPath("apps/monitor.qml"), "ipc", "call", "monitor", "quit"]);
+    }
+
+    function toggleMonitorApp(): void {
+        if (!(Config.options?.monitorApp?.enable ?? true))
+            return;
+        const entry = Quickshell.shellPath("apps/monitor.qml");
+        Quickshell.execDetached([
+            "bash", "-c",
+            "ENTRY=\"$1\"; qs -p \"$ENTRY\" ipc call monitor quit >/dev/null 2>&1 || qs -c ii ipc call monitorApp open >/dev/null 2>&1",
             "--", entry
         ]);
     }
@@ -748,15 +796,34 @@ Singleton {
     property bool regionSelectorOpen: false
     property bool searchOpen: false
     property bool screenLocked: false
-    // Shared transition clock for the bar and wrapped-frame visuals. Their
-    // PanelWindows stay mapped while this runs; each layer chooses fade or
-    // slide based on whether the wrapped frame is active.
-    // Also driven by Edit Mode's Lockscreen tab, so the bar leaves the way
-    // it does on a real lock instead of being torn down per tab switch.
-    property real lockBarTransitionProgress: lockLookActive ? 1.0 : 0.0
+    // The real lock runs on every monitor. Keep the editor's preview clock
+    // separate so switching tabs never forces a dock or a notch open.
+    property var lockEdges: []
+    readonly property int lockEdgeDuration: Math.round(510 * Appearance.animMultiplier)
+    property real lockEdgeProgress: screenLocked ? 1 : 0
+    Behavior on lockEdgeProgress {
+        enabled: !Appearance.reducedMotion
+        NumberAnimation {
+            duration: root.lockEdgeDuration
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: [0.30, 0, 0.43, 1, 1, 1]
+        }
+    }
+    // Media mode normally unmaps entire panels. Restore them behind the lock
+    // and give them time to slide away before their loaders are released.
+    readonly property bool revealMediaEdges: mediaModeActive && !screenLocked
+        && (workspaceRestoreInProgress || lockEdgeProgress > 0)
+    property real mediaEdgeReveal: revealMediaEdges ? 1 : 0
+    Behavior on mediaEdgeReveal {
+        enabled: !root.revealMediaEdges && !root.screenLocked && !Appearance.reducedMotion
+        animation: Appearance.animation.elementMoveFast.numberAnimation.createObject(root)
+    }
+    function mediaEdgeHideFor(screenName) {
+        return root.isMediaModeActiveForScreen(screenName) ? 1 - root.mediaEdgeReveal : 0;
+    }
+
+    property real lockBarTransitionProgress: editLockLayout ? 1 : 0
     Behavior on lockBarTransitionProgress {
-        // Use the non-overshooting effects curve for opacity. Spatial curves
-        // overshoot and make a fade look like an abrupt blink.
         animation: Appearance.animation.elementMoveSlow.numberAnimation.createObject(root)
     }
     // ── Bar widget lifecycle ─────────────────────────────────────────────
@@ -884,9 +951,8 @@ Singleton {
     property var activeLockContext: null
     signal remoteUnlockFinished(bool ok, string code)
     property bool screenTranslatorOpen: false
-    // Ripple signal: emitted by LockSurface on click, received by Background.qml
-    // (WlSessionLock and WlrLayershell panels can't directly share children)
-    signal lockScreenRipple(x: real, y: real)
+    // Normalized on the lock surface, consumed by the wallpaper on that output.
+    signal unlockRippleRequested(screenName: string, origin: point)
     // Asked for by the AI composer's screenshot button, answered by the region
     // selector. The composer has no way of reaching it otherwise: it is a
     // Scope in the shell tree, not a singleton.
@@ -1282,6 +1348,8 @@ Singleton {
             root._lockBarPreviewScreen = "";
     }
     function lockBarProgressFor(screenName) {
+        if (root.screenLocked || root.lockEdgeProgress > 0)
+            return root.lockEdgeProgress;
         if (root._lockBarPreviewScreen !== "" && screenName !== root._lockBarPreviewScreen)
             return 0;
         return root.lockBarTransitionProgress;
@@ -1343,14 +1411,22 @@ Singleton {
     // or not: the top layer paints that tray as part of the wrapped frame.
     // `concave` is the radius of the full-width rounded style's inward corners, which the
     // top layer draws at the ends of that tray.
-    function setDockInset(screenName, side, thickness, reserved, shown, concave) {
+    function setDockInset(screenName, side, thickness, reserved, shown, concave, revealed, blurExtent) {
         if (!screenName)
             return;
         const next = Object.assign({}, root.dockInsets);
         if (!side || !(thickness > 0))
             delete next[screenName];
         else
-            next[screenName] = { "side": side, "thickness": thickness, "reserved": reserved > 0 ? reserved : 0, "shown": shown > 0 ? shown : 0, "concave": concave > 0 ? concave : 0 };
+            next[screenName] = {
+                "side": side,
+                "thickness": thickness,
+                "reserved": reserved > 0 ? reserved : 0,
+                "shown": shown > 0 ? shown : 0,
+                "concave": concave > 0 ? concave : 0,
+                "revealed": !!revealed,
+                "blurExtent": blurExtent > 0 ? blurExtent : thickness
+            };
         root.dockInsets = next;
     }
 
@@ -2210,7 +2286,18 @@ Singleton {
 
     /// The mirror session the dock widget drives: scrcpy running either as a
     /// normal window or launched through KDE Connect's lifecycle.
-    readonly property bool phoneMirrorRunning: PhoneScrcpyService.mirrorRunning || KdeConnectService.scrcpyRunning
+    // Read only once the shell exists. Qt gives up on creating a component 10 levels
+    // deep ("Component creation is recursing") and leaves that singleton without its
+    // functions; read here at creation, the phone services sat at the end of
+    // Config > Appearance > BarInteraction > GlobalStates and used the rest of it up.
+    readonly property bool phoneMirrorRunning: root._phoneServicesWanted
+        && (PhoneScrcpyService.mirrorRunning || KdeConnectService.scrcpyRunning)
+    property bool _phoneServicesWanted: false
+    Timer {
+        interval: 0
+        running: true
+        onTriggered: root._phoneServicesWanted = true
+    }
 
     IpcHandler {
         target: "pickColor"
@@ -2994,6 +3081,42 @@ Singleton {
     }
 
     IpcHandler {
+        target: "monitorApp"
+
+        function open(): void {
+            root.openMonitorApp("");
+        }
+
+        function openPage(page: string): void {
+            root.openMonitorApp(page);
+        }
+
+        function close(): void {
+            root.closeMonitorApp();
+        }
+
+        function quit(): void {
+            root.closeMonitorApp();
+        }
+
+        function toggle(): void {
+            root.toggleMonitorApp();
+        }
+    }
+
+    GlobalShortcut {
+        name: "monitorAppOpen"
+        description: "Opens the standalone ii System Monitor app"
+        onPressed: root.openMonitorApp("")
+    }
+
+    GlobalShortcut {
+        name: "monitorAppToggle"
+        description: "Toggles the standalone ii System Monitor app"
+        onPressed: root.toggleMonitorApp()
+    }
+
+    IpcHandler {
         target: "weatherApp"
 
         function open(): void {
@@ -3166,6 +3289,28 @@ Singleton {
         name: "galleryOpen"
         description: "Opens the standalone Gallery app"
         onPressed: root.openGalleryApp("")
+    }
+
+    IpcHandler {
+        target: "video"
+
+        function open(): void {
+            root.openVideoApp("");
+        }
+
+        function openPath(path: string): void {
+            root.openVideoApp(path);
+        }
+
+        function quit(): void {
+            Quickshell.execDetached(["qs", "-p", Quickshell.shellPath("apps/video.qml"), "ipc", "call", "video", "quit"]);
+        }
+    }
+
+    GlobalShortcut {
+        name: "videoOpen"
+        description: "Opens the standalone Video app"
+        onPressed: root.openVideoApp("")
     }
 
     IpcHandler {

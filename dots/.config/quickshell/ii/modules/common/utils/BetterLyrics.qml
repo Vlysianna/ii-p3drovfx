@@ -26,7 +26,6 @@ Item {
     readonly property bool hasWordLines: root.hasSyncedLines && root.lines.some(l => (l.words?.length ?? 0) > 0)
     // Done with the current track, found or not (or not asked to look).
     readonly property bool settled: !root.enabled || root.loadedKey === root.fetchKey
-    property var _cache: ({})
     property var _negativeCache: ({})
 
     property string loadedKey: ""
@@ -212,6 +211,58 @@ Item {
         return words;
     }
 
+    // Extract <span ... role="x-bg">...</span> using balanced tag depth so nested
+    // word-level <span> elements inside background vocals are never cut at the first </span>.
+    function _extractBgSpans(content) {
+        const bgFragments = [];
+        const openBgRegex = /<span\b[^>]*\b(?:ttm:)?role=["']x-bg["'][^>]*>/gi;
+        const tagRegex = /<\/?span\b[^>]*>/gi;
+        let mainParts = [];
+        let cursor = 0;
+        let openMatch;
+
+        while ((openMatch = openBgRegex.exec(content)) !== null) {
+            if (openMatch.index < cursor)
+                continue;
+            mainParts.push(content.slice(cursor, openMatch.index));
+            const innerStart = openMatch.index + openMatch[0].length;
+            tagRegex.lastIndex = innerStart;
+            let depth = 1;
+            let innerEnd = -1;
+            let afterEnd = innerStart;
+            let tagMatch;
+
+            while ((tagMatch = tagRegex.exec(content)) !== null) {
+                const tag = tagMatch[0];
+                if (tag.startsWith("</")) {
+                    depth--;
+                    if (depth === 0) {
+                        innerEnd = tagMatch.index;
+                        afterEnd = tagMatch.index + tag.length;
+                        break;
+                    }
+                } else if (!tag.endsWith("/>")) {
+                    depth++;
+                }
+            }
+
+            if (innerEnd >= 0) {
+                bgFragments.push(content.slice(innerStart, innerEnd));
+                mainParts.push(" ");
+                cursor = afterEnd;
+                openBgRegex.lastIndex = afterEnd;
+            } else {
+                // Unclosed tag fallback: treat rest as background fragment
+                bgFragments.push(content.slice(innerStart));
+                cursor = content.length;
+                break;
+            }
+        }
+
+        mainParts.push(content.slice(cursor));
+        return { mainContent: mainParts.join(""), bgFragments: bgFragments };
+    }
+
     function parseTtmlLyrics(ttmlText) {
         if (!ttmlText)
             return [];
@@ -237,12 +288,11 @@ Item {
             // Extract nested background vocal spans (<span ttm:role="x-bg">...</span>)
             // separately when mixed with lead vocals, so they render as right-aligned
             // tertiary background lines with their own word timing.
-            const bgFragments = [];
-            const bgSpanRegex = /<span\b[^>]*\b(?:ttm:)?role=["']x-bg["'][^>]*>([\s\S]*?)<\/span>/gi;
-            const mainContent = pIsBg ? content : content.replace(bgSpanRegex, function(full, inner) {
-                bgFragments.push(inner);
-                return " ";
-            });
+            const extracted = pIsBg
+                ? { mainContent: content, bgFragments: [] }
+                : root._extractBgSpans(content);
+            const mainContent = extracted.mainContent;
+            const bgFragments = extracted.bgFragments;
 
             const words = root._extractTtmlWords(mainContent, endTime);
             if (!beginMatch && words.length > 0)
@@ -391,12 +441,7 @@ Item {
 
     function retryFetch() {
         const key = root.queryKey;
-        if (root._cache[key]) {
-            const next = Object.assign({}, root._cache);
-            delete next[key];
-            root._cache = next;
-            root.saveCache();
-        }
+        cache.remove(key);
         delete root._negativeCache[key];
 
         root.resetState();
@@ -406,8 +451,8 @@ Item {
 
     function ensureFetched() {
         // Defer fetching until the initial cache load finishes so we neither
-        // miss cache hits over the network nor write before _cache is loaded.
-        if (!root.enabled || lyricFileView.isInitialLoad)
+        // miss cache hits over the network nor write before the cache is ready.
+        if (!root.enabled || !cache.ready)
             return;
 
         if (!root.queryTitle || !root.queryArtist) {
@@ -476,81 +521,30 @@ Item {
     onFetchKeyChanged: {
         root.resetState();
 
-        if (lyricFileView.isInitialLoad) {
+        if (!cache.ready)
+            return;
+        if (!root.applyCached() && root.enabled)
             fetchDebounce.restart();
-            return;
-        }
-
-        const cached = getCached(root.queryKey);
-        if (cached) {
-            root.fetchedLines = cached.lines || [];
-            root.plainLyricsText = cached.plainLyrics || "";
-            root.loading = false;
-            root.error = "";
-            root.loadedKey = root.fetchKey;
-        } else if (root.enabled) {
-            fetchDebounce.restart();
-        }
     }
 
-    function getCached(key) {
-        return root._cache[key] || null;
+    function applyCached() {
+        const cached = cache.get(root.queryKey);
+        if (!cached)
+            return false;
+        root.fetchedLines = cached.lines || [];
+        root.plainLyricsText = cached.plainLyrics || "";
+        root.loading = false;
+        root.error = "";
+        root.loadedKey = root.fetchKey;
+        return true;
     }
 
-    function setCache(key, data) {
-        if (lyricFileView.isInitialLoad || !PanelSchedule.bootSettled)
-            return;
-        root._cache[key] = data;
-        saveCache();
-    }
-
-    function saveCache() {
-        if (lyricFileView.isInitialLoad || !PanelSchedule.bootSettled)
-            return;
-        lyricFileView.setText(JSON.stringify(root._cache, null, 2));
-    }
-
-    FileView {
-        id: lyricFileView
-        // Defer opening/parsing the multi-MB cache until startup panels settle.
-        path: PanelSchedule.bootSettled ? Directories.betterlyricsCachePath : ""
-        property bool isInitialLoad: true
-
+    LyricsCache {
+        id: cache
+        source: "betterlyrics"
         onLoaded: {
-            if (!PanelSchedule.bootSettled)
-                return;
-            if (isInitialLoad) {
-                try {
-                    const loaded = JSON.parse(lyricFileView.text() || "{}");
-                    root._cache = loaded;
-                } catch (e) {
-                    root._cache = {};
-                }
-                isInitialLoad = false;
-
-                if (root.fetchKey) {
-                    const cached = getCached(root.queryKey);
-                    if (cached) {
-                        root.fetchedLines = cached.lines || [];
-                        root.plainLyricsText = cached.plainLyrics || "";
-                        root.loading = false;
-                        root.error = "";
-                        root.loadedKey = root.fetchKey;
-                        return;
-                    }
-                }
-                if (root.enabled)
-                    root.ensureFetched();
-            }
-        }
-        onLoadFailed: {
-            if (!PanelSchedule.bootSettled)
-                return;
-            if (isInitialLoad) {
-                isInitialLoad = false;
-                if (root.enabled)
-                    root.ensureFetched();
-            }
+            if (!root.applyCached())
+                root.ensureFetched();
         }
     }
 
@@ -609,7 +603,7 @@ Item {
                                 root.error = "";
                                 root.loadedKey = requestKey;
 
-                                root.setCache(root.queryKey, {
+                                cache.put(root.queryKey, {
                                     lines: parsedLines,
                                     plainLyrics: root.plainLyricsText
                                 });

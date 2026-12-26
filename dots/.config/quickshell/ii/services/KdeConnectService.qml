@@ -208,7 +208,9 @@ Singleton {
             IiLinkService.iconFor(String(p.pkg ?? ""))))
         const ids = new Set(linked.map(l => l.id))
         const relayed = (root._enabled && root.activeReachable) ? root._liveRelays.filter(l => !ids.has(l.id)) : []
-        return linked.concat(relayed).sort((a, b) => b.posted - a.posted)
+        return linked.concat(relayed)
+            .filter(u => u.title !== "" || u.text !== "" || u.critical !== "" || u.lines.length > 0 || u.chrono > 0 || u.progress >= 0 || u.indeterminate)
+            .sort((a, b) => b.posted - a.posted)
     }
 
     function isLiveRelay(n) {
@@ -250,6 +252,7 @@ Singleton {
             color: String(p.color ?? ""),
             iconPath: iconPath,
             posted: Number(p.posted ?? 0),
+            match: (p.match && typeof p.match === "object") ? p.match : null,
         }
     }
 
@@ -290,7 +293,7 @@ Singleton {
      *  ("Previsão de entrega" · "20:46 - 20:56") and one supporting line. Apps put the
      *  status in different places; a title over a bare value (iFood) is a chip, and the
      *  status is then the first free line. */
-    function _liveView(u) {
+    function liveView(u) {
         const lines = (u.lines ?? []).slice()
         let status = "", detail = "", chipLabel = "", chipValue = ""
         if (u.text && root._isValueText(u.text)) {
@@ -314,14 +317,40 @@ Singleton {
             chipValue: chipValue,
             progress: u.progress,
             indeterminate: u.indeterminate,
+            match: u.match ?? null,
         }
     }
 
+    /** The clock a live update runs by ("4:32"), counting down or up; "" when it has none. */
+    function liveClock(u, now): string {
+        if (!((u?.chrono ?? 0) > 0))
+            return ""
+        const s = Math.max(0, Math.floor((u.countdown ? u.chrono - now : now - u.chrono) / 1000))
+        const tail = String(s % 60).padStart(2, "0")
+        return s >= 3600 ? `${Math.floor(s / 3600)}:${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}:${tail}`
+            : `${Math.floor(s / 60)}:${tail}`
+    }
+
+    /** The live updates still worth a place on screen: one put away by hand is back as soon
+     *  as it says something new (a change of numbers only is not). */
+    property var _livesAway: ({})   // live id → status signature
+    property string selectedLiveId: ""
+    readonly property var shownLives: root.liveUpdates.filter(u => root._livesAway[u.id] !== root._liveStatusSignature(u))
+    readonly property var activeLive: root.shownLives.find(u => u.id === root.selectedLiveId) ?? root.shownLives[0] ?? null
+    function selectLive(id) {
+        root.selectedLiveId = String(id ?? "")
+    }
+    function putLiveAway(u) {
+        root._livesAway = Object.assign({}, root._livesAway, { [u.id]: root._liveStatusSignature(u) })
+        if (root.selectedLiveId === u.id)
+            root.selectedLiveId = ""
+    }
+
     function _liveSummary(u) {
-        return root._liveView(u).status || u.appName
+        return root.liveView(u).status || u.appName
     }
     function _liveBody(u) {
-        const v = root._liveView(u)
+        const v = root.liveView(u)
         const chip = v.chipValue ? (v.chipLabel ? v.chipLabel + ": " : "") + v.chipValue : ""
         return [chip, v.detail].filter(s => s).join("\n")
     }
@@ -342,7 +371,7 @@ Singleton {
         for (const u of root.liveUpdates) {
             alive[u.id] = true
             const sig = root._liveStatusSignature(u)
-            const view = root._liveView(u)
+            const view = root.liveView(u)
             const summary = root._liveSummary(u)
             const body = root._liveBody(u)
             const prev = map[u.id]

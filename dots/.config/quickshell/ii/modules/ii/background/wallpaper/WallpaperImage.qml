@@ -109,6 +109,17 @@ Item {
     // screen the mode is not on, and ramps through the enter/exit animation).
     readonly property bool shellVideoEffectsBusy: overviewAnimationVisible
         || editProgress > 0.001
+    // The playing surface while the plane shows the video as it is. Null as soon as
+    // an effect treats the plane, since the treatment has to be captured with it.
+    readonly property Item plainShellVideo: shellVideoLoader.opacity === 1
+        && shellVideoLoader.item?.backendName === "plugin"
+        && !shellVideoEffectsBusy && !lockLook && !lockAnimationActive
+        && !windowBlur.desiredBlurActive && !materialShapeDirectMask
+        && !overviewController.useColorAdjustments
+        ? shellVideoLoader.item.surface : null
+    // Changes whenever the plane moves over the screen.
+    readonly property var planeMotion: [parallaxTranslate.x, parallaxTranslate.y, wallpaperContent.contentScale,
+        wallpaperContent.width, wallpaperContent.height]
     // On the lock screen the user decides (background.videoPauseOnLock). Playing
     // under the lock blur redraws the blur every frame; the setting says so.
     readonly property bool shellVideoPlaying: visible && !mediaModeOpen
@@ -538,6 +549,24 @@ Item {
         animation: Appearance.animation.elementMove.numberAnimation.createObject(wallpaperImageRoot)
     }
 
+    // The bar and dock reuse this menu. Only the desktop that opened it retreats.
+    property bool desktopGroupOpen: false
+    readonly property bool desktopMenuShown: GlobalStates.desktopMenuOpen && !GlobalStates.desktopMenuClosing
+        && GlobalStates.desktopMenuOrigin === "desktop" && GlobalStates.desktopMenuScreenName === screenName
+    readonly property bool desktopZoomActive: (desktopMenuShown || desktopGroupOpen)
+        && !Appearance.reducedMotion && !videoEffectsDisabled && !lockLook && !mediaModeOpen
+        && !overviewAnimationVisible && !scrollingOverviewZoomOut && editProgress <= 0
+    property real desktopZoomProgress: desktopZoomActive ? 1 : 0
+    Behavior on desktopZoomProgress {
+        enabled: !Appearance.reducedMotion
+        NumberAnimation {
+            // Let the wallpaper settle independently of the shorter menu motion.
+            duration: Math.round((wallpaperImageRoot.desktopZoomActive ? 620 : 560) * Appearance.animMultiplier)
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: [0.24, 0, 0.20, 1, 1, 1]
+        }
+    }
+
     // The overview controller owns the only background scale animation. Keeping
     // this item at unit scale prevents a legacy scale from multiplying it.
     scale: isGnomeLikeOverview && !isScrollingLayout ? defaultRatio : 1.0
@@ -719,6 +748,7 @@ Item {
         lockLook: wallpaperImageRoot.lockLook
         anchors.fill: overviewBackingImage
         suppressed: !wallpaperImageRoot.overviewController.lockDriven
+        waveActive: backingLockBlur.waveActive
         sourceItem: Config.options.lock.blur.enable ? backingLockBlur : overviewBackingImage
         sourceReady: wallpaperImageRoot.wallpaperSourceReady && overviewBackingImage.status === Image.Ready
         baseScale: wallpaperImageRoot.baseWallpaperScale
@@ -986,7 +1016,10 @@ Item {
                 // Material Shape retains this layer between openings. Scale and
                 // parallax are outer transforms: the wallpaper texture stays clean
                 // while the shader moves its screen-space cutout over that texture.
-                layer.enabled: wallpaperImageRoot.lockAnimationActive || wallpaperImageRoot.lockLook || wallpaperImageRoot.materialShapeDirectMask
+                layer.enabled: wallpaperImageRoot.lockAnimationActive || wallpaperImageRoot.lockLook
+                    || lockBlur.waveActive || wallpaperImageRoot.materialShapeDirectMask
+                // The lock zoom resamples the finished blur at fractional scales.
+                layer.smooth: wallpaperImageRoot.lockAnimationActive || wallpaperImageRoot.lockLook || lockBlur.waveActive
                 layer.effect: wallpaperImageRoot.materialShapeDirectMask ? materialWallpaperMaskEffect : null
                 width: wallpaperPlanes.wallpaperW
                 height: wallpaperPlanes.wallpaperH
@@ -1058,6 +1091,15 @@ Item {
                                 easing.type: Easing.OutCubic
                             }
                         }
+                    },
+                    DesktopMenuZoom {
+                        progress: wallpaperImageRoot.desktopZoomProgress
+                        viewportWidth: wallpaperImageRoot.screen.width
+                        viewportHeight: wallpaperImageRoot.screen.height
+                        planeWidth: wallpaperContent.width * wallpaperContent.contentScale
+                        planeHeight: wallpaperContent.height * wallpaperContent.contentScale
+                        left: parallaxTranslate.x + (wallpaperContent.width - planeWidth) / 2
+                        top: parallaxTranslate.y + (wallpaperContent.height - planeHeight) / 2
                     }
                 ]
 
@@ -1294,6 +1336,7 @@ Item {
                 LockBlur {
                     lockLook: wallpaperImageRoot.lockLook
                     id: lockBlur
+                    waveViewport: wallpaperImageRoot
                     anchors.fill: parent
                     suppressed: wallpaperImageRoot.overviewController.lockDriven
                     sourceItem: wallpaperVisualContainer
@@ -1307,6 +1350,7 @@ Item {
                     lockLook: wallpaperImageRoot.lockLook
                     anchors.fill: parent
                     suppressed: wallpaperImageRoot.overviewController.lockDriven
+                    waveActive: lockBlur.waveActive
                     sourceItem: Config.options.lock.blur.enable ? lockBlur : wallpaperVisualContainer
                     sourceReady: wallpaperImageRoot.wallpaperSourceReady
                     baseScale: wallpaperImageRoot.baseWallpaperScale

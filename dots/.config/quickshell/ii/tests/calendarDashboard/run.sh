@@ -76,12 +76,14 @@ default_calendar = sandbox
 CONFIG
 python3 "$repo/tests/calendarDashboard/seed.py" "$variant" "$profile" "${II_DASH_SEED:-demo}"
 
+# The stand-in for the live shell's IPC comes first.
+export PATH="$profile/bin:$PATH"
 timeout "${II_DASH_TIMEOUT:-60}" "$runtime" --no-color -p "$entry" > "$profile/check.log" 2>&1 || {
     tail -40 "$profile/check.log"
     exit 1
 }
 if ! rg -q 'DASHBOARD SANDBOX PASS' "$profile/check.log" ||
-    rg 'TypeError|ReferenceError|Binding loop|Unable to assign|failed to load|is not a type|Cannot assign|non-existent|Error:|unavailable|Cannot override|is not installed' "$profile/check.log" |
+    rg 'TypeError|ReferenceError|Binding loop|polish\(\) loop|Unable to assign|failed to load|is not a type|Cannot assign|non-existent|Error:|unavailable|Cannot override|is not installed' "$profile/check.log" |
     sed -E 's@^.*filevfs/qs/@@' | sort -u | rg .; then
     tail -30 "$profile/check.log"
     exit 1

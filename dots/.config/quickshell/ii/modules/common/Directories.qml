@@ -79,6 +79,8 @@ Singleton {
     property string todoDoneHistoryPath: FileUtils.trimFileProtocol(`${Directories.state}/user/todo_done.json`)
     // Calendar dashboard store (spaces, habits, boards, links); read by StudyAutomations.
     property string studyPath: FileUtils.trimFileProtocol(`${Directories.state}/user/study.json`)
+    // Birthdays, anniversaries and countdowns (services/SpecialDates), shared with the Calendar app.
+    property string specialDatesPath: FileUtils.trimFileProtocol(`${Directories.state}/user/special-dates.json`)
     // Snapshot of a remote task provider's list, for standalone apps that cannot reach it.
     property string todoRemoteCachePath: FileUtils.trimFileProtocol(`${Directories.state}/user/generated/todo_remote.json`)
     property string remindersPath: FileUtils.trimFileProtocol(`${Directories.state}/user/reminders.json`)
@@ -126,9 +128,8 @@ Singleton {
     property string notesLinkPreviewsCacheDir: FileUtils.trimFileProtocol(`${Directories.cache}/media/link_previews`)
     property string conflictCachePath: FileUtils.trimFileProtocol(`${Directories.cache}/conflict-killer`)
     property string notificationsPath: FileUtils.trimFileProtocol(`${Directories.cache}/notifications/notifications.json`)
-    property string lyricsPath: FileUtils.trimFileProtocol(`${Directories.cache}/lyrics/lyrics.json`)
+    property string notificationsImportanceLogPath: FileUtils.trimFileProtocol(`${Directories.state}/user/notifications/importance.jsonl`)
     property string lyricsCacheDir: FileUtils.trimFileProtocol(`${Directories.cache}/lyrics`)
-    property string betterlyricsCachePath: FileUtils.trimFileProtocol(`${Directories.cache}/lyrics/betterlyrics.json`)
     // Hand-written .lrc keyed by track. Lives in state, not cache: it can't be
     // re-fetched from anywhere if it gets cleared.
     property string customLyricsPath: FileUtils.trimFileProtocol(`${Directories.state}/user/custom-lyrics.json`)
@@ -207,6 +208,12 @@ Singleton {
     property string localSendDownloadPath: FileUtils.trimFileProtocol(`${Directories.home}/Downloads/localsend`)
     // Widget extensions
     property string userWidgetsPath: FileUtils.trimFileProtocol(`${Directories.config}/quickshell/ii/user_widgets`)
+    // Shell extensions live outside the shell's own tree, so an update never touches them.
+    readonly property string genericData: StandardPaths.standardLocations(StandardPaths.GenericDataLocation)[0] || ""
+    property string extensionsPath: FileUtils.trimFileProtocol(`${Directories.genericData}/ii/extensions`)
+    property string extensionsRegistryPath: `${Directories.shellConfig}/extensions.json`
+    property string extensionsDiscoverCache: FileUtils.trimFileProtocol(`${Directories.cache}/ii-extensions/discover.json`)
+    property string extensionConfigsPath: `${Directories.shellConfig}/extensions`
     property string widgetExtensionsPath: `${Directories.shellConfig}/widget_extensions.json`
     property string widgetBackupsPath: FileUtils.trimFileProtocol(`${Directories.config}/quickshell/ii/user_widgets/.backups`)
     property string userProfileImagePath: FileUtils.trimFileProtocol(`${Directories.shellConfig}/profile.png`)

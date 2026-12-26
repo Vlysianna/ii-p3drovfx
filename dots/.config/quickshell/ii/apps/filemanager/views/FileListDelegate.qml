@@ -171,7 +171,7 @@ Item {
                             FolderArt {
                                 anchors.centerIn: parent
                                 width: parent.width
-                                height: FileManagerStyle.simpleIcons ? width : Math.round(width / 1.25)
+                                height: FileManagerStyle.squareFolders ? width : Math.round(width / 1.25)
                                 item: root.item
                                 customIcon: root.customIcon
                                 customHue: root.customHue
@@ -384,7 +384,7 @@ Item {
                 elide: Text.ElideRight
                 text: root.isDir
                     ? (root.childCount >= 0 ? `${root.childCount} ${root.childCount === 1 ? "item" : "items"}` : "—")
-                    : Fmt.fmtSize(root.item?.size ?? 0)
+                    : (root.item?.pending ? "" : Fmt.fmtSize(root.item?.size ?? 0))
                 font.family: FileManagerStyle.fontMain
                 font.pixelSize: 13
                 font.weight: Font.DemiBold

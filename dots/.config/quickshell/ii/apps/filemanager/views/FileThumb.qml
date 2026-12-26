@@ -34,6 +34,9 @@ ClippingRectangle {
     readonly property int seed: Fmt.hashStr(root.fileName)
     readonly property real minDim: Math.min(root.width, root.height)
     readonly property bool simpleMode: FileManagerStyle.simpleIcons
+    // The icon pack's file, while there is no picture of the file itself to show.
+    readonly property string packIcon: root.mediaSource.length === 0 ? FileManagerIcons.fileIcon(root.fileName, root.kind) : ""
+    readonly property bool packMode: root.packIcon.length > 0
     readonly property bool miniScale: !root.big && root.minDim > 0 && root.minDim < 92
     readonly property real artWidth: root.miniScale ? 104 : root.width
     readonly property real artHeight: root.miniScale ? 104 : root.height
@@ -54,6 +57,17 @@ ClippingRectangle {
         return p.indexOf("/gvfs/mtp:") >= 0 || p.indexOf("/gvfs/gphoto2:") >= 0 || p.indexOf("/gvfs/afc:") >= 0;
     }
 
+    // Behind a network the original is a download: these tiles wait for their thumbnail.
+    readonly property bool isNetworkMedia: (isImage || isVideo) && !isUsbMediaPath
+        && FileManagerService.isNetworkPath(String(root.item?.path ?? ""))
+    readonly property bool wantsThumb: isNetworkMedia && cachedThumb.length === 0
+    function askThumb(): void {
+        if (root.wantsThumb)
+            FileManagerService.requestVisibleThumb(root.item);
+    }
+    onItemChanged: root.askThumb()
+    onWantsThumbChanged: root.askThumb()
+
     readonly property string cachedThumb: {
         void FileManagerService.thumbRev;
         return (isImage || isVideo) ? FileManagerService.thumbFor(root.item?.path ?? "") : "";
@@ -61,7 +75,7 @@ ClippingRectangle {
     readonly property string mediaSource: {
         if (cachedThumb.length > 0)
             return "file://" + cachedThumb;
-        if (isImage && !isUsbMediaPath)
+        if (isImage && !isUsbMediaPath && !isNetworkMedia)
             return "file://" + String(root.item?.path ?? "");
         return "";
     }
@@ -73,6 +87,8 @@ ClippingRectangle {
     color: {
         if (root.isImage || (root.isVideo && root.cachedThumb.length > 0))
             return FileManagerStyle.colSurfaceHigh;
+        if (root.packMode)
+            return "transparent";
         if (root.simpleMode)
             return root.hue.container;
         if (root.brandInfo)
@@ -105,7 +121,7 @@ ClippingRectangle {
     // Fallback icon while image is decoding
     MaterialSymbol {
         anchors.centerIn: parent
-        visible: root.isImage && imgThumb.status !== Image.Ready
+        visible: root.isImage && !root.packMode && imgThumb.status !== Image.Ready
         text: "image"
         iconSize: root.big ? 40 : 28
         fill: 1
@@ -116,7 +132,7 @@ ClippingRectangle {
     // ── 2. Video Play Badge (only loaded for videos) ────────────────────
     Loader {
         anchors.fill: parent
-        active: root.isVideo && (!root.simpleMode || root.cachedThumb.length > 0)
+        active: root.isVideo && (!(root.simpleMode || root.packMode) || root.cachedThumb.length > 0)
         visible: active
         sourceComponent: compVideoOverlay
     }
@@ -124,11 +140,21 @@ ClippingRectangle {
     // ── 2b. Simple Material Symbol mode (Settings toggle) ───────────────
     MaterialSymbol {
         anchors.centerIn: parent
-        visible: root.simpleMode && root.mediaSource.length === 0
+        visible: root.simpleMode && !root.packMode && root.mediaSource.length === 0
         text: Fmt.kindInfo(root.kind).icon
         iconSize: Math.max(14, Math.round(root.minDim * 0.52))
         fill: 1
         color: root.hue.onContainer
+    }
+
+    // ── 2c. The desktop's icon pack (Settings toggle) ───────────────────
+    Loader {
+        anchors.centerIn: parent
+        width: Math.round(root.minDim * (root.big ? 0.7 : 1))
+        height: width
+        active: root.packMode
+        visible: active
+        sourceComponent: PackIcon { source: root.packIcon }
     }
 
     // ── 3. Lazy-loaded procedural kind art (0 QObjects for images/videos) ─
@@ -138,7 +164,7 @@ ClippingRectangle {
         height: root.artHeight
         scale: root.miniScale ? (root.minDim / 104.0) : 1.0
         transformOrigin: Item.Center
-        active: !root.isImage && !root.isVideo && !root.simpleMode
+        active: !root.isImage && !root.isVideo && !root.simpleMode && !root.packMode
         visible: active
         sourceComponent: {
             switch (root.kind) {

@@ -24,6 +24,10 @@ Scope {
             console.info("II_BOOT deferred services started");
         if (!Config.options.overlay.perfMonitor.gamesAutoWired)
             perfAutoWire.running = true;
+        // Older versions quoted Exec in the Gallery and Video entries, which xdg-open
+        // cannot run on Hyprland: files opened in a browser. The grep keeps Python out of a normal boot.
+        if (Quickshell.env("II_SANDBOX") !== "1")
+            Quickshell.execDetached(["sh", "-c", 'd="${XDG_DATA_HOME:-$HOME/.local/share}/applications"; grep -qs \'^Exec="\' "$d/ii-gallery.desktop" "$d/ii-video.desktop" && exec python3 "$1" repair >/dev/null', "sh", Quickshell.shellPath("scripts/video/default_player.py")]);
         Hyprsunset.load();
         DisplayColorFilter.load();
         Cliphist.refresh();
@@ -47,6 +51,8 @@ Scope {
             WaterReminderService.enabled;
         if (Config.options?.calendar?.timetable?.notifications?.enable)
             CalendarNotifier.enabled;
+        SpecialDates.ready; // Touch singleton: moves the old countdowns out of config.json and serves their reminders
+        WellbeingService.sessionStart; // Touch singleton: the break session and the Calendar app's wellbeing IPC
         SpaceSessions.running; // Space session IPC and Pomodoro completion
         StudyAutomations.enabled; // Dashboard focus-at-event-start and habit reminders; idles without automations in study.json
         Todo.list; // Touch singleton: monitors due task notifications and done history
@@ -59,6 +65,8 @@ Scope {
             PhoneAlarmService.enabled; // Mirrors the phone's next alarm over ADB
         if (Config.options?.health?.enable ?? true)
             HealthService.enabled; // Runs health_watch: failed services, crashes, new errors, disks
+        if (Config.options?.monitorApp?.enable ?? true)
+            MonitorHistory.enabled; // One reading a minute for the System Monitor app's 1 h and 24 h charts
         if (Config.options?.iiTools?.enable ?? true)
             IiLinkService.enabled; // ii tools phone link: reads peers.json, runs ii_link only with a paired phone
         const timetable = Config.options?.calendar?.timetable;
@@ -99,6 +107,7 @@ Scope {
             WorkspaceArranger.enabled; // Start the arranger's watcher only when auto-close gaps is enabled
         WorkspaceHomes.count; // Keeps Hyprland's copy of the home workspaces in step with config and Modes
         // IconThemes is loaded by the settings page when its data is actually needed.
+        ExtensionManager.load(); // Touch singleton: runs the services of enabled extensions; one missing file without any
         IiIconPack.busy; // Touch singleton: registers the iconPack IPC; idle until Settings or IPC asks for something
         if (Config.options?.dictation?.enabled)
             DictationService.installed; // Touch singleton: registers the dictation keybind, whose surfaces are all optional

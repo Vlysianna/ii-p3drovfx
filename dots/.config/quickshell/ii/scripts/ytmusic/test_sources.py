@@ -12,11 +12,12 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
 import mutagen
 
-from sources import JellyfinClient, SourcesManager, parse_lrc, parse_lyrics_text
+from sources import JellyfinClient, SecretStore, SourcesManager, parse_lrc, parse_lyrics_text
 
 
 def _make_audio(path: Path, duration: int, title: str, artist: str, album: str, genre: str, fmt: str = "flac") -> None:
@@ -617,6 +618,49 @@ class SourcesTest(unittest.TestCase):
             except Exception:  # noqa: BLE001
                 pass
 
+    def test_opened_files_play_without_joining_the_library(self) -> None:
+        outside = self.tmp / "outside" / "one 100%.flac"
+        _make_audio(outside, 1, "Opened", "Someone", "Loose", "Jazz", "flac")
+        note = self.tmp / "outside" / "note.txt"
+        note.write_text("not audio")
+        req = {"op": "sourceCatalog", "source": "files",
+               "paths": [str(note), str(outside), "/nope.mp3", "relative.mp3"]}
+        tracks = self.mgr.handle(req)["tracks"]
+        self.assertEqual([t["title"] for t in tracks], ["Opened"])
+        vid = tracks[0]["videoId"]
+        self.assertEqual(self.mgr.resolve_play(vid)["url"], os.path.realpath(outside))
+        self.assertEqual(self.mgr.catalog("local")["tracks"], [])
+        # The saved queue still plays after a restart.
+        again = SourcesManager(state_dir=self.mgr.state_dir, cache_dir=self.mgr.cache_dir)
+        self.addCleanup(again.close)
+        self.assertEqual(again.resolve_play(vid)["title"], "Opened")
+
+    def test_server_token_survives_a_keyring_that_forgets(self) -> None:
+        fake = self.tmp / "bin"
+        fake.mkdir()
+        tool, held = fake / "secret-tool", self.tmp / "held"
+        tool.write_text(f'#!/bin/sh\n[ -e {self.tmp}/locked ] && exit 1\n'
+                        f'case "$1" in lookup) cat {held};; store) cat > {held};; clear) rm -f {held};; esac\n')
+        tool.chmod(0o755)
+        env = {"PATH": f"{fake}:{os.environ['PATH']}", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/nope",
+               "II_MUSIC_SOURCES_CRED_BACKEND": ""}
+        with patch.dict(os.environ, env):
+            held.write_text('{"token": "old", "userId": "u"}')
+            store = SecretStore(self.state_dir)
+            self.assertEqual(store.read("jf-abcd"), ("old", "u"))  # copied out of the keyring
+            (self.tmp / "locked").touch()
+            self.assertEqual(SecretStore(self.state_dir).read("jf-abcd"), ("old", "u"))
+            store.save("jf-abcd", "new", "u")
+            (self.tmp / "locked").unlink()
+            self.assertEqual(store.read("jf-abcd"), ("new", "u"))  # not the keyring's old one
+            self.assertEqual((self.state_dir / "secrets/jf-abcd.json").stat().st_mode & 0o777, 0o600)
+            store.delete("jf-abcd")
+            self.assertIsNone(store.read("jf-abcd"))
+            with patch.dict(os.environ, {"II_MUSIC_NO_KEYRING_FALLBACK": "1"}):
+                store.save("jf-abcd", "kr", "u")
+                self.assertFalse((self.state_dir / "secrets/jf-abcd.json").exists())
+                self.assertEqual(store.read("jf-abcd"), ("kr", "u"))
+
     def test_parse_lrc(self) -> None:
         parsed = parse_lrc("[00:01.50]Hello\n[00:04.00]World")
         self.assertEqual(parsed["kind"], "synced")
@@ -665,6 +709,160 @@ class SourcesTest(unittest.TestCase):
         untimed = parse_lyrics_text("<tt><body><div><p>One</p><p>Two</p></div></body></tt>")
         self.assertEqual((untimed["kind"], untimed["text"]), ("plain", "One\nTwo"))
         self.assertEqual(parse_lyrics_text("<tt><body><p>broken")["kind"], "unavailable")
+
+    def test_cue_single_file_album_indexing_and_resolve(self) -> None:
+        from sources import parse_cue_text
+
+        album_dir = self.music_dir / "Pink Floyd" / "Dark Side"
+        audio_file = album_dir / "Album.flac"
+        _make_audio(audio_file, 10, "Whole Album", "Pink Floyd", "Original Tag", "Rock", "flac")
+        cover = album_dir / "cover.jpg"
+        cover.write_bytes(b"\xff\xd8\xff\xe0" + b"\x00" * 32)
+        # Whole-album .lrc should NOT bleed into individual CUE tracks
+        audio_file.with_suffix(".lrc").write_text("[00:00.00]Album-wide lyrics\n", encoding="utf-8")
+        # Track-specific .lrc SHOULD load for track 2
+        (album_dir / "02 - Breathe.lrc").write_text("[00:00.50]Breathe in the air\n", encoding="utf-8")
+
+        cue_text = (
+            'REM GENRE "Progressive Rock"\n'
+            "REM DATE 1973\n"
+            "REM DISCNUMBER 1\n"
+            'PERFORMER "Pink Floyd"\n'
+            'TITLE "The Dark Side of the Moon"\n'
+            'FILE "Album.wav" WAVE\n'
+            "  TRACK 01 AUDIO\n"
+            '    TITLE "Speak to Me"\n'
+            "    INDEX 01 00:00:00\n"
+            "  TRACK 02 AUDIO\n"
+            '    TITLE "Breathe"\n'
+            '    PERFORMER "Pink Floyd & Friends"\n'
+            "    INDEX 00 00:02:50\n"
+            "    INDEX 01 00:03:00\n"
+            "  TRACK 03 AUDIO\n"
+            '    TITLE "On the Run"\n'
+            "    INDEX 01 00:06:38\n"
+            "  TRACK 04 MODE1/2352\n"
+            '    TITLE "Data Track"\n'
+            "    INDEX 01 00:09:00\n"
+        )
+        parsed = parse_cue_text(cue_text)
+        self.assertEqual(len(parsed["tracks"]), 3)
+        self.assertEqual(parsed["album"]["title"], "The Dark Side of the Moon")
+        self.assertEqual(parsed["album"]["year"], 1973)
+        self.assertEqual(parsed["album"]["discNumber"], 1)
+
+        cue_file = album_dir / "Album.cue"
+        cue_file.write_text(cue_text, encoding="utf-8")
+
+        self.mgr.add_folder(str(self.music_dir))
+        cat = self.mgr.catalog("local")
+        tracks = sorted(cat["tracks"], key=lambda t: t["trackNumber"])
+        # Raw Album.flac must NOT be double-indexed alongside the 3 CUE tracks
+        self.assertEqual(len(tracks), 3)
+        self.assertEqual([t["trackNumber"] for t in tracks], [1, 2, 3])
+        self.assertEqual([t["title"] for t in tracks], ["Speak to Me", "Breathe", "On the Run"])
+        self.assertEqual(tracks[0]["artist"], "Pink Floyd")
+        self.assertEqual(tracks[1]["artist"], "Pink Floyd & Friends")
+        self.assertEqual(tracks[2]["artist"], "Pink Floyd")
+        # All 3 tracks register as ONE album
+        self.assertEqual({t["album"] for t in tracks}, {"The Dark Side of the Moon"})
+        self.assertEqual({t["albumArtist"] for t in tracks}, {"Pink Floyd"})
+        self.assertEqual(len({t["albumId"] for t in tracks}), 1)
+        self.assertTrue(tracks[0]["albumId"].startswith("local:album:"))
+        self.assertEqual({t["discNumber"] for t in tracks}, {1})
+        self.assertEqual({t["genre"] for t in tracks}, {"Progressive Rock"})
+        self.assertEqual({t["year"] for t in tracks}, {1973})
+        self.assertTrue(all("FLAC" in t["format"] for t in tracks))
+        self.assertTrue(all(t["thumbnail"] == cover.resolve().as_uri() for t in tracks))
+
+        # Check durations and resolve_play segment offsets
+        s1 = self.mgr.resolve_play(tracks[0]["videoId"])
+        s2 = self.mgr.resolve_play(tracks[1]["videoId"])
+        s3 = self.mgr.resolve_play(tracks[2]["videoId"])
+        self.assertEqual(s1["url"], str(audio_file.resolve()))
+        self.assertAlmostEqual(s1["startSeconds"], 0.0, places=3)
+        self.assertAlmostEqual(s1["endSeconds"], 3.0, places=3)
+        self.assertAlmostEqual(s2["startSeconds"], 3.0, places=3)
+        self.assertAlmostEqual(s2["endSeconds"], 6.0 + 38.0 / 75.0, places=3)
+        self.assertAlmostEqual(s3["startSeconds"], 6.0 + 38.0 / 75.0, places=3)
+        self.assertNotIn("endSeconds", s3)
+        self.assertEqual(tracks[0]["durationSeconds"], 3)
+        self.assertEqual(tracks[1]["durationSeconds"], 4)
+        self.assertEqual(tracks[2]["durationSeconds"], 3)
+
+        # Lyrics isolation: album-wide .lrc doesn't bleed; track-specific .lrc loads
+        self.assertEqual(self.mgr.lyrics(tracks[0]["videoId"])["kind"], "unavailable")
+        lyr2 = self.mgr.lyrics(tracks[1]["videoId"])
+        self.assertEqual(lyr2["kind"], "synced")
+        self.assertIn("Breathe in the air", lyr2["lyrics"])
+
+        # Cache hit on rescan + invalidation when .cue changes
+        snap_before = self.mgr._folder_snapshot()
+        self.mgr.scan_local()
+        self.assertEqual(len(self.mgr.catalog("local")["tracks"]), 3)
+        cue_file.write_text(cue_text.replace("Speak to Me", "Speak to Me (Remastered)"), encoding="utf-8")
+        snap_after = self.mgr._folder_snapshot()
+        self.assertNotEqual(snap_before, snap_after)
+        self.mgr.scan_local()
+        t1_updated = next(t for t in self.mgr.catalog("local")["tracks"] if t["trackNumber"] == 1)
+        self.assertEqual(t1_updated["title"], "Speak to Me (Remastered)")
+
+    def test_cue_embedded_cuesheet_and_multi_file(self) -> None:
+        # 1. Multi-file CUE without album TITLE falls back to .cue stem
+        multi_dir = self.music_dir / "Multi"
+        f1 = multi_dir / "01.flac"
+        f2 = multi_dir / "02.flac"
+        _make_audio(f1, 4, "A", "Band", "", "Indie", "flac")
+        _make_audio(f2, 5, "B", "Band", "", "Indie", "flac")
+        (multi_dir / "Live Session.cue").write_text(
+            'PERFORMER "The Band"\n'
+            'FILE "01.flac" WAVE\n'
+            "  TRACK 01 AUDIO\n"
+            '    TITLE "Intro"\n'
+            "    INDEX 01 00:00:00\n"
+            'FILE "02.flac" WAVE\n'
+            "  TRACK 02 AUDIO\n"
+            '    TITLE "Finale"\n'
+            "    INDEX 01 00:00:00\n",
+            encoding="utf-8",
+        )
+
+        # 2. Embedded CUESHEET tag in a single FLAC file (when mutagen is available)
+        emb_dir = self.music_dir / "Embedded"
+        emb_flac = emb_dir / "SingleFileAlbum.flac"
+        _make_audio(emb_flac, 8, "Full", "Solo Artist", "Embedded LP", "Jazz", "flac")
+        has_embedded = False
+        if mutagen is not None:
+            audio = mutagen.File(str(emb_flac))
+            audio["CUESHEET"] = (
+                'PERFORMER "Solo Artist"\n'
+                'TITLE "Embedded LP"\n'
+                'FILE "SingleFileAlbum.flac" WAVE\n'
+                "  TRACK 01 AUDIO\n"
+                '    TITLE "Part One"\n'
+                "    INDEX 01 00:00:00\n"
+                "  TRACK 02 AUDIO\n"
+                '    TITLE "Part Two"\n'
+                "    INDEX 01 00:04:00\n"
+            )
+            audio.save()
+            has_embedded = True
+
+        self.mgr.add_folder(str(self.music_dir))
+        tracks = self.mgr.catalog("local")["tracks"]
+        multi_tracks = sorted([t for t in tracks if t["album"] == "Live Session"], key=lambda t: t["trackNumber"])
+        self.assertEqual(len(multi_tracks), 2)
+        self.assertEqual([t["title"] for t in multi_tracks], ["Intro", "Finale"])
+        # Last track of each FILE has no endSeconds
+        self.assertNotIn("endSeconds", self.mgr.resolve_play(multi_tracks[0]["videoId"]))
+        self.assertNotIn("endSeconds", self.mgr.resolve_play(multi_tracks[1]["videoId"]))
+
+        if has_embedded:
+            emb_tracks = sorted([t for t in tracks if t["album"] == "Embedded LP"], key=lambda t: t["trackNumber"])
+            self.assertEqual(len(emb_tracks), 2)
+            self.assertEqual([t["title"] for t in emb_tracks], ["Part One", "Part Two"])
+            self.assertAlmostEqual(self.mgr.resolve_play(emb_tracks[0]["videoId"])["endSeconds"], 4.0, places=3)
+            self.assertAlmostEqual(self.mgr.resolve_play(emb_tracks[1]["videoId"])["startSeconds"], 4.0, places=3)
 
 
 if __name__ == "__main__":

@@ -267,9 +267,9 @@ Item {
                         FolderArt {
                             anchors.horizontalCenter: parent.horizontalCenter
                             anchors.verticalCenter: parent.verticalCenter
-                            anchors.verticalCenterOffset: FileManagerStyle.simpleIcons ? 0 : Math.round(parent.height * 0.04)
-                            width: Math.round(parent.width * (FileManagerStyle.simpleIcons ? 0.90 : 0.88))
-                            height: FileManagerStyle.simpleIcons ? width : Math.round(width / 1.25)
+                            anchors.verticalCenterOffset: FileManagerStyle.squareFolders ? 0 : Math.round(parent.height * 0.04)
+                            width: Math.round(parent.width * (FileManagerStyle.squareFolders ? 0.90 : 0.88))
+                            height: FileManagerStyle.squareFolders ? width : Math.round(width / 1.25)
                             item: root.item
                             customIcon: root.customIcon
                             customHue: root.customHue
@@ -587,7 +587,7 @@ Item {
                     ? root.subText
                     : (root.isDir
                         ? (root.childCount >= 0 ? `${root.childCount} ${root.childCount === 1 ? "item" : "items"}` : Translation.tr("Folder"))
-                        : [Fmt.fmtSize(root.item?.size ?? 0, 0), Fmt.fmtAgo(root.item?.mtime ?? 0)].filter(t => t.length > 0).join(" · "))
+                        : [root.item?.pending ? "" : Fmt.fmtSize(root.item?.size ?? 0, 0), Fmt.fmtAgo(root.item?.mtime ?? 0)].filter(t => t.length > 0).join(" · "))
                 font.family: FileManagerStyle.fontMain
                 font.pixelSize: 11
                 color: root.selected

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import copy
+import filecmp
 import hashlib
 import json
 import os
@@ -35,6 +36,7 @@ DOCK_BLACKLIST_KEYS = {
     "order",
     "ignoredAppRegexes",
     "livePreviewAppId",
+    "livePreviewFrames",
     "enableMediaWidget",
     "enableWeatherWidget",
     "enableSportsWidget",
@@ -107,6 +109,10 @@ PERSONAL_PATHS = (
     "sidebar.dashboardHeader.profileImagePath",
     "background.thumbnailPath",
     "bluetoothDeviceImages",
+    # khal names a synced calendar after its account, so the default one is
+    # usually the author's email address.
+    "calendar.timetable.defaultCalendar",
+    "calendar.timetable.subscriptions",
     # Dock utility widgets: the LocalSend target, folders and favorite sites.
     "dock.utilities.send.localsendIp",
     "background.widgets.send_drop.localsendIp",
@@ -227,6 +233,9 @@ LOCAL_PREFERENCE_PATHS = (
     "dynamicIsland.behavior.keepDashboardLoaded",
     "sidebar.keepRightSidebarLoaded",
     "sidebar.keepLeftSidebarLoaded",
+    # Whether the shell or the user's own custom/general.lua owns Hyprland's animations.
+    "appearance.appLaunchAnimation.managed",
+    "appearance.bordersManaged",
 ) + SEARCH_LOCAL_PREFERENCE_PATHS
 
 # Daily limits and the usage tracker they count from. A limit on someone else's
@@ -691,6 +700,7 @@ def normalize_path_field(data, section_name, field_name, home_dir, fallback=None
 
 # Wallpapers.videoExtensions; switchwall.sh plays the same set.
 VIDEO_EXTS = ('.mp4', '.mkv', '.webm', '.avi', '.mov', '.m4v', '.ogv')
+DEDUPE_EXTS = VIDEO_EXTS + ('.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp')
 # Edit Mode's per-screen wallpapers ship next to the preset as
 # `{name}_screen<N>.<ext>`; an entry names its file by this id.
 SCREEN_ASSET_RE = re.compile(r'^screen[0-9]+$')
@@ -966,6 +976,78 @@ def photo_asset_files(presets_dir, preset_name):
         if PHOTO_ASSET_RE.match(stem) and ext.lower() not in ('.json', '.zip'):
             found[stem] = filepath
     return found
+
+
+def delete_photos(presets_dir, preset_name, config_path=None):
+    """Remove a deleted preset's photos, except those the desktop is showing."""
+    in_use = set()
+    try:
+        with open(config_path, 'r', encoding='utf-8') as f:
+            in_use = {os.path.realpath(plain_path(expand_val(value, user_home())))
+                      for _, value in _walk_strings(json.load(f)) if '_photo' in value}
+    except (OSError, TypeError, ValueError):
+        pass
+    prefix = '%s_' % preset_name
+    for path in glob.glob(os.path.join(glob.escape(presets_dir), glob.escape(prefix) + 'photo*.*')):
+        stem, ext = os.path.splitext(os.path.basename(path)[len(prefix):])
+        if (PHOTO_ASSET_RE.match(stem) and ext.lower() not in ('.json', '.zip')
+                and os.path.realpath(path) not in in_use):
+            os.remove(path)
+
+
+def _file_digest(path):
+    with open(path, 'rb') as f:
+        return hashlib.file_digest(f, 'sha256').digest()
+
+
+def dedupe_assets(presets_dir):
+    """Store identical bundled images once, as hard links to one file.
+
+    Every preset carries its own copy of the banner, the profile picture and
+    the photos, and most presets share them. The names all stay; only the
+    bytes are shared. Whoever writes a bundled asset must therefore replace
+    the file, never write into it. Returns the bytes freed.
+    """
+    by_size = {}
+    try:
+        for entry in os.scandir(presets_dir):
+            if (entry.is_file(follow_symlinks=False) and not entry.name.startswith('.')
+                    and entry.name.lower().endswith(DEDUPE_EXTS)):
+                stat = entry.stat(follow_symlinks=False)
+                if stat.st_size:
+                    by_size.setdefault((stat.st_dev, stat.st_size), []).append((entry.path, stat))
+    except OSError:
+        return 0
+
+    freed = 0
+    for (_, size), files in by_size.items():
+        if len({stat.st_ino for _, stat in files}) < 2:
+            continue
+        digests, originals = {}, {}
+        for path, stat in sorted(files, key=lambda item: item[0]):
+            temporary = '%s.%d.dedupe' % (os.path.join(presets_dir, '.link'), os.getpid())
+            try:
+                if stat.st_ino not in digests:
+                    digests[stat.st_ino] = _file_digest(path)
+                original, inode = originals.setdefault(digests[stat.st_ino], (path, stat.st_ino))
+                if inode == stat.st_ino or not filecmp.cmp(original, path, shallow=False):
+                    continue
+                os.link(original, temporary)
+                # Changed since it was read: leave it to the next run.
+                now = os.stat(path, follow_symlinks=False)
+                if (now.st_ino, now.st_mtime_ns, now.st_size) != (stat.st_ino, stat.st_mtime_ns, size):
+                    continue
+                os.replace(temporary, path)
+                if stat.st_nlink == 1:
+                    freed += size
+            except OSError:
+                # No hard links here, or the file just went away. The copies
+                # work as they are.
+                continue
+            finally:
+                if os.path.lexists(temporary):
+                    os.unlink(temporary)
+    return freed
 
 
 def bundle_photos(preset_path, presets_dir, preset_name):
@@ -1303,6 +1385,34 @@ def stamp_widget_forks(data, monitor_sizes):
                     forked['refHeight'] = size['height']
 
 
+# The headless output the phone mirror creates (PhoneScreenService.headlessName).
+VIRTUAL_MONITORS = ('II-PHONE',)
+
+
+def drop_virtual_forks(background):
+    """Forget placements made on the phone mirror's headless output.
+
+    They mean nothing on another machine, yet as the first fork of an entry they
+    became its fallback, with the phone's size and no record of its screen.
+    """
+    for entry in background.get('activeWidgets') or []:
+        if not isinstance(entry, dict):
+            continue
+        for key in ('positions', 'lockPositions'):
+            forks = entry.get(key)
+            if not isinstance(forks, dict):
+                continue
+            dropped = [forks.pop(name) for name in VIRTUAL_MONITORS if name in forks]
+            real = next((f for f in forks.values() if isinstance(f, dict)), None)
+            if not dropped or key != 'positions' or real is None:
+                continue
+            for field in ('x', 'y', 'scale', 'refWidth', 'refHeight'):
+                if field in real:
+                    entry[field] = real[field]
+                else:
+                    entry.pop(field, None)
+
+
 def preserve_widget_references(preset):
     """Keep source coordinates until QML can measure the actual widget.
 
@@ -1312,6 +1422,7 @@ def preserve_widget_references(preset):
     background = preset.get('background')
     if not isinstance(background, dict) or not isinstance(background.get('activeWidgets'), list):
         return
+    drop_virtual_forks(background)
     ref = background.get('referenceResolution')
 
     def stamp(placement, fallback):
@@ -1414,6 +1525,8 @@ def sanitize_data(data, home_dir, snapshot=False):
         monitor_sizes = detect_monitor_sizes()
         if 'referenceResolution' not in data['background']:
             data['background']['referenceResolution'] = detect_display_resolution(monitor_sizes)
+        if isinstance(data['background'].get('activeWidgets'), list):
+            drop_virtual_forks(data['background'])
         stamp_widget_forks(data, monitor_sizes)
         normalize_active_widgets(data)
 
@@ -1894,6 +2007,14 @@ def main():
         if len(sys.argv) < 5:
             sys.exit(1)
         bundle_photos(sys.argv[2], sys.argv[3], sys.argv[4])
+    elif action == 'delete-photos':
+        if len(sys.argv) < 4:
+            sys.exit(1)
+        delete_photos(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else None)
+    elif action == 'dedupe':
+        if len(sys.argv) < 3:
+            sys.exit(1)
+        dedupe_assets(sys.argv[2])
     elif action == 'export-photos':
         if len(sys.argv) < 4:
             sys.exit(1)
