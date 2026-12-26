@@ -146,7 +146,13 @@ MouseArea {
     property bool useDarkMode: Appearance.m3colors.darkmode
     property bool favMode: false
     property bool browserMode: false
-    readonly property bool localMode: !favMode && !browserMode
+    property string onlineSource: "local" // "local" | "online" | "wallhaven"
+    property string onlineProvider: "wallhaven" // "wallhaven" | "blapples" | "naive" | "unsplash" | "pexels"
+    property string onlineResolution: "1080p" // "1080p" | "2K" | "4K"
+    property string onlineColorGroup: ""
+    readonly property bool onlineTabMode: !compact && onlineSource === "online"
+    readonly property bool wallhavenTabMode: !compact && onlineSource === "wallhaven"
+    readonly property bool localMode: !favMode && !browserMode && !onlineTabMode && !wallhavenTabMode
     readonly property bool localSearchActive: localMode && Wallpapers.searchQuery.trim().length > 0
     readonly property bool browserSearchActive: browserMode && WallpaperBrowser.currentSearchTags.length > 0
     // "screen:<name>": one screen's own wallpaper, from Edit Mode's Wallpaper
@@ -1049,6 +1055,245 @@ function moveToTrashFile(modelData) {
                         radius: wallpaperGridBackground.radius - 4
                     }
 
+                    // Online provider + resolution bar (when Online tab is active)
+                    Rectangle {
+                        visible: wallpaperSelectorContent.onlineTabMode
+                        Layout.fillWidth: true
+                        implicitHeight: addressBar.implicitHeight
+                        clip: true
+                        color: Appearance.colors.colLayer2
+                        radius: wallpaperGridBackground.radius - 4
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 8
+                            spacing: 6
+
+                            Repeater {
+                                model: {
+                                    const list = [
+                                        { id: "wallhaven", label: "Wallhaven" },
+                                        { id: "blapples", label: "Blapples" },
+                                        { id: "naive", label: "NA-ive" }
+                                    ];
+                                    if (OnlineWallpapers.hasUnsplashKey) list.push({ id: "unsplash", label: "Unsplash" });
+                                    if (OnlineWallpapers.hasPexelsKey) list.push({ id: "pexels", label: "Pexels" });
+                                    return list;
+                                }
+                                delegate: RippleButton {
+                                    required property var modelData
+                                    readonly property bool active: wallpaperSelectorContent.onlineProvider === modelData.id
+                                    implicitHeight: addressBar.implicitHeight - 8
+                                    implicitWidth: provTxt.implicitWidth + 18
+                                    buttonRadius: Appearance.rounding.full
+                                    colBackground: active ? Appearance.colors.colPrimary : Appearance.colors.colLayer3
+                                    colBackgroundHover: active ? Appearance.colors.colPrimaryHover : Appearance.colors.colLayer3Hover
+                                    onClicked: wallpaperSelectorContent.onlineProvider = modelData.id
+
+                                    StyledText {
+                                        id: provTxt
+                                        anchors.centerIn: parent
+                                        text: modelData.label
+                                        font.pixelSize: Appearance.font.pixelSize.smaller
+                                        font.weight: active ? Font.DemiBold : Font.Normal
+                                        color: active ? Appearance.colors.colOnPrimary : Appearance.colors.colOnLayer3
+                                    }
+                                }
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            Repeater {
+                                model: (wallpaperSelectorContent.onlineProvider === "wallhaven"
+                                    || wallpaperSelectorContent.onlineProvider === "unsplash"
+                                    || wallpaperSelectorContent.onlineProvider === "pexels")
+                                    ? ["1080p", "2K", "4K"] : []
+                                delegate: RippleButton {
+                                    required property string modelData
+                                    readonly property bool active: wallpaperSelectorContent.onlineResolution === modelData
+                                    implicitHeight: addressBar.implicitHeight - 8
+                                    implicitWidth: resLbl.implicitWidth + 14
+                                    buttonRadius: Appearance.rounding.full
+                                    colBackground: active ? Appearance.colors.colSecondaryContainer : "transparent"
+                                    colBackgroundHover: Appearance.colors.colLayer3Hover
+                                    onClicked: wallpaperSelectorContent.onlineResolution = modelData
+
+                                    StyledText {
+                                        id: resLbl
+                                        anchors.centerIn: parent
+                                        text: modelData
+                                        font.pixelSize: Appearance.font.pixelSize.smaller
+                                        color: active ? Appearance.colors.colOnSecondaryContainer : Appearance.colors.colSubtext
+                                    }
+                                }
+                            }
+
+                            RippleButton {
+                                implicitWidth: addressBar.implicitHeight - 6
+                                implicitHeight: addressBar.implicitHeight - 6
+                                buttonRadius: Appearance.rounding.full
+                                colBackground: "transparent"
+                                colBackgroundHover: Appearance.colors.colLayer3Hover
+                                onClicked: OnlineWallpapers.fetch()
+
+                                MaterialSymbol {
+                                    anchors.centerIn: parent
+                                    text: "refresh"
+                                    iconSize: 18
+                                    color: Appearance.colors.colOnLayer2
+                                }
+                                StyledToolTip { text: Translation.tr("Refresh") }
+                            }
+                        }
+                    }
+
+                    // Wallhaven search & sort bar (when Wallhaven tab is active)
+                    Rectangle {
+                        visible: wallpaperSelectorContent.wallhavenTabMode
+                        Layout.fillWidth: true
+                        implicitHeight: addressBar.implicitHeight
+                        clip: true
+                        color: Appearance.colors.colLayer2
+                        radius: wallpaperGridBackground.radius - 4
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 8
+                            spacing: 6
+
+                            MaterialSymbol {
+                                text: "search"
+                                iconSize: 18
+                                color: Appearance.colors.colPrimary
+                            }
+
+                            TextInput {
+                                id: wallhavenQueryInput
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 120
+                                verticalAlignment: TextInput.AlignVCenter
+                                color: Appearance.colors.colOnLayer2
+                                font.pixelSize: Appearance.font.pixelSize.small
+                                font.family: Appearance.font.family.main
+                                clip: true
+                                selectByMouse: true
+                                onAccepted: WallhavenSearch.search(text, 1)
+
+                                StyledText {
+                                    anchors.fill: parent
+                                    verticalAlignment: Text.AlignVCenter
+                                    visible: wallhavenQueryInput.text.length === 0
+                                    text: Translation.tr("Search Wallhaven (e.g. cyberpunk, minimalist)...")
+                                    color: Appearance.colors.colSubtext
+                                    font.pixelSize: Appearance.font.pixelSize.small
+                                    elide: Text.ElideRight
+                                }
+                            }
+
+                            Repeater {
+                                model: [
+                                    { label: Translation.tr("Top"), sort: "toplist" },
+                                    { label: Translation.tr("Hot"), sort: "hot" },
+                                    { label: Translation.tr("Latest"), sort: "date_added" },
+                                    { label: Translation.tr("Random"), sort: "random" }
+                                ]
+                                delegate: RippleButton {
+                                    required property var modelData
+                                    readonly property bool active: WallhavenSearch.sorting === modelData.sort
+                                    implicitHeight: addressBar.implicitHeight - 8
+                                    implicitWidth: whSortTxt.implicitWidth + 14
+                                    buttonRadius: Appearance.rounding.full
+                                    colBackground: active ? Appearance.colors.colPrimary : Appearance.colors.colLayer3
+                                    colBackgroundHover: active ? Appearance.colors.colPrimaryHover : Appearance.colors.colLayer3Hover
+                                    onClicked: WallhavenSearch.browse(modelData.sort)
+
+                                    StyledText {
+                                        id: whSortTxt
+                                        anchors.centerIn: parent
+                                        text: modelData.label
+                                        font.pixelSize: Appearance.font.pixelSize.smaller
+                                        color: active ? Appearance.colors.colOnPrimary : Appearance.colors.colOnLayer3
+                                    }
+                                }
+                            }
+
+                            RippleButton {
+                                implicitWidth: addressBar.implicitHeight - 6
+                                implicitHeight: addressBar.implicitHeight - 6
+                                buttonRadius: Appearance.rounding.full
+                                colBackground: "transparent"
+                                colBackgroundHover: Appearance.colors.colLayer3Hover
+                                onClicked: wallhavenSettingsPopup.open()
+
+                                MaterialSymbol {
+                                    anchors.centerIn: parent
+                                    text: "tune"
+                                    iconSize: 18
+                                    color: Appearance.colors.colOnLayer2
+                                }
+                                StyledToolTip { text: Translation.tr("Wallhaven filters") }
+                            }
+                        }
+                    }
+
+                    // Source switcher: Local | Online | Wallhaven (full selector only)
+                    Rectangle {
+                        visible: !wallpaperSelectorContent.compact
+                        implicitWidth: sourceSwitchRow.implicitWidth + 8
+                        implicitHeight: addressBar.implicitHeight
+                        radius: wallpaperGridBackground.radius - 4
+                        color: Appearance.colors.colLayer2
+
+                        RowLayout {
+                            id: sourceSwitchRow
+                            anchors.centerIn: parent
+                            spacing: 4
+
+                            Repeater {
+                                model: [
+                                    { id: "local", icon: "folder", label: Translation.tr("Local") },
+                                    { id: "online", icon: "public", label: Translation.tr("Online") },
+                                    { id: "wallhaven", icon: "explore", label: "Wallhaven" }
+                                ]
+                                delegate: RippleButton {
+                                    required property var modelData
+                                    readonly property bool active: wallpaperSelectorContent.onlineSource === modelData.id
+                                    implicitHeight: addressBar.implicitHeight - 8
+                                    implicitWidth: srcRow.implicitWidth + 16
+                                    buttonRadius: Appearance.rounding.full
+                                    colBackground: active ? Appearance.colors.colPrimary : "transparent"
+                                    colBackgroundHover: active ? Appearance.colors.colPrimaryHover : Appearance.colors.colLayer3Hover
+                                    onClicked: {
+                                        wallpaperSelectorContent.onlineSource = modelData.id;
+                                        if (modelData.id === "local") {
+                                            wallpaperSelectorContent.favMode = false;
+                                            wallpaperSelectorContent.browserMode = false;
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        id: srcRow
+                                        anchors.centerIn: parent
+                                        spacing: 5
+                                        MaterialSymbol {
+                                            text: modelData.icon
+                                            iconSize: 15
+                                            color: active ? Appearance.colors.colOnPrimary : Appearance.colors.colOnLayer2
+                                        }
+                                        StyledText {
+                                            text: modelData.label
+                                            font.pixelSize: Appearance.font.pixelSize.smaller
+                                            font.weight: active ? Font.DemiBold : Font.Normal
+                                            color: active ? Appearance.colors.colOnPrimary : Appearance.colors.colOnLayer2
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Rectangle {
                         visible: wallpaperSelectorContent.favMode || wallpaperSelectorContent.browserMode
                         Layout.fillWidth: true
@@ -1424,7 +1669,7 @@ function moveToTrashFile(modelData) {
                     Item {
                         id: emptyStateRegion
                         anchors.fill: parent
-                        visible: wallpaperSelectorContent.view.count === 0 && !(
+                        visible: !wallpaperSelectorContent.onlineTabMode && !wallpaperSelectorContent.wallhavenTabMode && wallpaperSelectorContent.view.count === 0 && !(
                             (wallpaperSelectorContent.browserMode && WallpaperBrowser.runningRequests > 0)
                             || (wallpaperSelectorContent.localMode && (Wallpapers.directoryLoading || colorCacheProc.running || wallpaperSelectorContent.isColorFiltering))
                         )
@@ -1546,9 +1791,43 @@ function moveToTrashFile(modelData) {
                         }
                     }
 
+                    OnlineWallpaperGrid {
+                        id: onlineGrid
+                        anchors.fill: parent
+                        visible: wallpaperSelectorContent.onlineTabMode
+                        provider: wallpaperSelectorContent.onlineProvider
+                        resolution: wallpaperSelectorContent.onlineResolution
+                        colorGroup: wallpaperSelectorContent.onlineColorGroup
+                        columns: wallpaperSelectorContent.columns
+                        previewCellAspectRatio: wallpaperSelectorContent.previewCellAspectRatio
+                        onWallpaperSelected: path => wallpaperSelectorContent.selectWallpaperPath(path)
+                        onUpdateThumbnailsRequested: wallpaperSelectorContent.updateThumbnails()
+                    }
+
+                    WallhavenSearchGrid {
+                        id: wallhavenGrid
+                        anchors.fill: parent
+                        visible: wallpaperSelectorContent.wallhavenTabMode
+                        columns: wallpaperSelectorContent.columns
+                        previewCellAspectRatio: wallpaperSelectorContent.previewCellAspectRatio
+                        useDarkMode: wallpaperSelectorContent.useDarkMode
+                        onWallpaperApplied: wallpaperSelectorContent.closeSelector()
+                        onUpdateThumbnailsRequested: wallpaperSelectorContent.updateThumbnails()
+                    }
+
+                    WallhavenSettingsPopup {
+                        id: wallhavenSettingsPopup
+                        onDismiss: {
+                            if (dirty) {
+                                dirty = false;
+                                WallhavenSearch.search(WallhavenSearch.currentQuery, 1);
+                            }
+                        }
+                    }
+
                     GridView {
                         id: grid
-                        visible: count > 0
+                        visible: !wallpaperSelectorContent.onlineTabMode && !wallpaperSelectorContent.wallhavenTabMode && count > 0
 
                         readonly property int columns: wallpaperSelectorContent.columns
                         readonly property int rows: Math.max(1, Math.ceil(count / columns))

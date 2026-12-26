@@ -156,7 +156,7 @@ Item {
         {
             icon: "wallpaper",
             name: Translation.tr("Wallpapers"),
-            enabled: root.wallpapersEnabled,
+            enabled: false,
             component: wallpaperBrowser
         },
         {
