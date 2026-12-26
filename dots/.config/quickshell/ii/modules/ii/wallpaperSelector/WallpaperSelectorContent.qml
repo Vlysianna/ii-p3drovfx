@@ -684,13 +684,47 @@ function moveToTrashFile(modelData) {
 
     Keys.onPressed: event => {
         if (event.key === Qt.Key_Escape) {
-            // The search pill swallows the row first; Escape gives it back.
-            if (wallpaperSelectorContent.compact && wallpaperSelectorContent.compactSearchExpanded)
+            if (wallhavenSettingsPopup.show) {
+                wallhavenSettingsPopup.show = false;
+            } else if (wallhavenQueryInput.activeFocus) {
+                wallpaperSelectorContent.forceActiveFocus();
+            } else if (wallpaperSelectorContent.compact && wallpaperSelectorContent.compactSearchExpanded) {
                 wallpaperSelectorContent.closeCompactSearch();
-            else
+            } else {
                 wallpaperSelectorContent.requestClose();
+            }
             event.accepted = true;
-        } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_V) {
+            return;
+        }
+        if (wallhavenQueryInput.activeFocus || wallhavenSettingsPopup.show) {
+            event.accepted = false;
+            return;
+        }
+        if (wallpaperSelectorContent.onlineTabMode || wallpaperSelectorContent.wallhavenTabMode) {
+            const activeOnlineGrid = wallpaperSelectorContent.onlineTabMode ? onlineGrid : wallhavenGrid;
+            if (event.key === Qt.Key_Left) {
+                activeOnlineGrid.moveSelection(-1);
+                event.accepted = true;
+            } else if (event.key === Qt.Key_Right) {
+                activeOnlineGrid.moveSelection(1);
+                event.accepted = true;
+            } else if (event.key === Qt.Key_Up) {
+                activeOnlineGrid.moveSelection(wallpaperSelectorContent.compact ? -1 : -wallpaperSelectorContent.columns);
+                event.accepted = true;
+            } else if (event.key === Qt.Key_Down) {
+                activeOnlineGrid.moveSelection(wallpaperSelectorContent.compact ? 1 : wallpaperSelectorContent.columns);
+                event.accepted = true;
+            } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                activeOnlineGrid.activateCurrent();
+                event.accepted = true;
+            } else if (wallpaperSelectorContent.wallhavenTabMode && event.text.length > 0 && !(event.modifiers & Qt.ControlModifier)) {
+                wallhavenQueryInput.forceActiveFocus();
+                wallhavenQueryInput.text += event.text;
+                event.accepted = true;
+            }
+            return;
+        }
+        if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_V) {
             wallpaperSelectorContent.handleFilePasting(event);
         } else if (event.modifiers & Qt.AltModifier && event.key === Qt.Key_Up) {
             Wallpapers.navigateUp();
@@ -1219,19 +1253,64 @@ function moveToTrashFile(modelData) {
                                 }
                             }
 
+                            RowLayout {
+                                visible: WallhavenSearch.lastPage > 1
+                                spacing: 2
+
+                                RippleButton {
+                                    implicitWidth: 24
+                                    implicitHeight: addressBar.implicitHeight - 8
+                                    buttonRadius: Appearance.rounding.full
+                                    enabled: WallhavenSearch.currentPage > 1 && !WallhavenSearch.fetching
+                                    colBackground: "transparent"
+                                    colBackgroundHover: Appearance.colors.colLayer3Hover
+                                    onClicked: WallhavenSearch.previousPage()
+
+                                    MaterialSymbol {
+                                        anchors.centerIn: parent
+                                        text: "chevron_left"
+                                        iconSize: 16
+                                        color: parent.enabled ? Appearance.colors.colOnLayer2 : Appearance.colors.colSubtext
+                                    }
+                                }
+
+                                StyledText {
+                                    text: `${WallhavenSearch.currentPage}/${WallhavenSearch.lastPage}`
+                                    font.pixelSize: Appearance.font.pixelSize.smaller
+                                    color: Appearance.colors.colSubtext
+                                }
+
+                                RippleButton {
+                                    implicitWidth: 24
+                                    implicitHeight: addressBar.implicitHeight - 8
+                                    buttonRadius: Appearance.rounding.full
+                                    enabled: WallhavenSearch.currentPage < WallhavenSearch.lastPage && !WallhavenSearch.fetching
+                                    colBackground: "transparent"
+                                    colBackgroundHover: Appearance.colors.colLayer3Hover
+                                    onClicked: WallhavenSearch.nextPage()
+
+                                    MaterialSymbol {
+                                        anchors.centerIn: parent
+                                        text: "chevron_right"
+                                        iconSize: 16
+                                        color: parent.enabled ? Appearance.colors.colOnLayer2 : Appearance.colors.colSubtext
+                                    }
+                                }
+                            }
+
                             RippleButton {
                                 implicitWidth: addressBar.implicitHeight - 6
                                 implicitHeight: addressBar.implicitHeight - 6
                                 buttonRadius: Appearance.rounding.full
-                                colBackground: "transparent"
-                                colBackgroundHover: Appearance.colors.colLayer3Hover
-                                onClicked: wallhavenSettingsPopup.open()
+                                colBackground: wallhavenSettingsPopup.show ? Appearance.colors.colPrimary : "transparent"
+                                colBackgroundHover: wallhavenSettingsPopup.show ? Appearance.colors.colPrimaryHover : Appearance.colors.colLayer3Hover
+                                onClicked: wallhavenSettingsPopup.show = !wallhavenSettingsPopup.show
 
                                 MaterialSymbol {
                                     anchors.centerIn: parent
                                     text: "tune"
                                     iconSize: 18
-                                    color: Appearance.colors.colOnLayer2
+                                    color: wallhavenSettingsPopup.show ? Appearance.colors.colOnPrimary : Appearance.colors.colOnLayer2
                                 }
                                 StyledToolTip { text: Translation.tr("Wallhaven filters") }
                             }
@@ -1336,7 +1415,7 @@ function moveToTrashFile(modelData) {
 
                     RippleButton {
                         id: compactViewToggle
-                        visible: wallpaperSelectorContent.compact
+                        visible: wallpaperSelectorContent.compact && wallpaperSelectorContent.localMode
                         implicitWidth: addressBar.implicitHeight
                         implicitHeight: addressBar.implicitHeight
                         buttonRadius: implicitWidth / 2
@@ -1364,7 +1443,7 @@ function moveToTrashFile(modelData) {
 
                     RippleButton {
                         id: compactReloadBtn
-                        visible: wallpaperSelectorContent.compact
+                        visible: wallpaperSelectorContent.compact && wallpaperSelectorContent.localMode
                         implicitWidth: addressBar.implicitHeight
                         implicitHeight: addressBar.implicitHeight
                         buttonRadius: implicitWidth / 2
@@ -1392,7 +1471,7 @@ function moveToTrashFile(modelData) {
 
                     Item {
                         id: compactSearchSlot
-                        visible: wallpaperSelectorContent.compact
+                        visible: wallpaperSelectorContent.compact && wallpaperSelectorContent.localMode
                         // The right edge never moves: expanding grows leftwards and
                         // the path row shrinks to pay for it.
                         implicitWidth: wallpaperSelectorContent.compactSearchExpanded
@@ -1819,7 +1898,11 @@ function moveToTrashFile(modelData) {
 
                     WallhavenSettingsPopup {
                         id: wallhavenSettingsPopup
+                        anchors.fill: parent
+                        z: 50
+                        pageMode: wallpaperSelectorContent.compact
                         onDismiss: {
+                            show = false;
                             if (dirty) {
                                 dirty = false;
                                 WallhavenSearch.search(WallhavenSearch.currentQuery, 1);

@@ -23,7 +23,7 @@ Item {
         {id: "session", condition: GlobalStates.islandOwnsSession && GlobalStates.sessionOpen, allowed: IslandPolicy.widgetEnabled("session")},
         {id: "colorPicker", condition: GlobalStates.islandOwnsColorPicker && GlobalStates.colorPickerPopupOpen, allowed: IslandPolicy.widgetEnabled("colorPicker")},
         {id: "displayModes", condition: GlobalStates.islandOwnsDisplayModes && GlobalStates.displayModesPopupOpen, allowed: IslandPolicy.widgetEnabled("displayModes")},
-        {id: "osd", condition: GlobalStates.osdVolumeOpen && !(Config.ready && (Config.options.osd.style === "minimalist" || Config.options.osd.style === "material")), allowed: IslandPolicy.widgetEnabled("osd"), payload: GlobalStates.osdCurrentIndicator}
+        {id: "osd", condition: GlobalStates.osdVolumeOpen && !GlobalStates.wallpaperSelectorOpen && !GlobalStates.floatingNotchOwnsSearch && !(Config.ready && (Config.options.osd.style === "minimalist" || Config.options.osd.style === "material")), allowed: IslandPolicy.widgetEnabled("osd"), payload: GlobalStates.osdCurrentIndicator}
     ]
 
     function refresh() {

@@ -220,16 +220,34 @@ Item {
         boundsBehavior: Flickable.StopAtBounds
         bottomMargin: root.compact ? 0 : 56
 
-        ScrollBar.vertical: StyledScrollBar {}
+        ScrollBar.vertical: StyledScrollBar { visible: !root.compact }
         TouchpadScrollHandler { flickable: grid }
+
+        WheelHandler {
+            enabled: root.compact
+            orientation: Qt.Vertical
+            onWheel: event => {
+                const delta = event.angleDelta.y !== 0 ? event.angleDelta.y : event.angleDelta.x
+                grid.contentX = Math.max(0, Math.min(Math.max(0, grid.contentWidth - grid.width), grid.contentX - delta * 1.4))
+                event.accepted = true
+            }
+        }
 
         model: wallpaperModel
         currentIndex: -1
 
         onContentYChanged: {
-            if (!OnlineWallpapers.loading
+            if (!root.compact && !OnlineWallpapers.loading
                 && OnlineWallpapers.page < OnlineWallpapers.totalPages
                 && contentY + height >= contentHeight - cellHeight * 1.5) {
+                OnlineWallpapers.nextPage()
+            }
+        }
+
+        onContentXChanged: {
+            if (root.compact && !OnlineWallpapers.loading
+                && OnlineWallpapers.page < OnlineWallpapers.totalPages
+                && contentX + width >= contentWidth - cellWidth * 1.5) {
                 OnlineWallpapers.nextPage()
             }
         }
