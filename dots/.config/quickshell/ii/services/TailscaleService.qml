@@ -117,15 +117,6 @@ Singleton {
         root.errorMessage = ""
         root.enqueue("up", root.buildUpCommand(), null)
     }
-    /// Brings a logged-in but stopped Tailscale up, without the polkit prompt that
-    /// starting the daemon would need (ii tools' remote access calls it unattended).
-    function ensureUp(): void {
-        if (!root.enabled || !root.available || root.loading || root.backendState !== "Stopped")
-            return
-        root.loading = true
-        root.errorMessage = ""
-        root.enqueue("up", root.buildUpCommand(), null)
-    }
     function disconnectTailscale(): void { if (!root.available) { root.setError(Translation.tr("Tailscale is unavailable")); return } root.loading = true; root.statusText = Translation.tr("Disconnecting…"); root.errorMessage = ""; root.enqueue("down", ["tailscale", "down"], null) }
     function logout(): void { if (!root.available) { root.setError(Translation.tr("Tailscale is unavailable")); return } root.loading = true; root.errorMessage = ""; root.enqueue("logout", ["tailscale", "logout"], null) }
     function openLoginUrl(): void { if (root.loginUrl) Quickshell.execDetached(["xdg-open", root.loginUrl]); else root.setError(Translation.tr("No Tailscale login URL is available")) }

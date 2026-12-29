@@ -796,6 +796,10 @@ Singleton {
     property bool regionSelectorOpen: false
     property bool searchOpen: false
     property bool screenLocked: false
+    // Lock surfaces receive all input. Share only the visual hover position
+    // with the widget canvas on the same output, never clicks or key events.
+    property string lockHoverScreen: ""
+    property point lockHoverPosition: Qt.point(-1, -1)
     // The real lock runs on every monitor. Keep the editor's preview clock
     // separate so switching tabs never forces a dock or a notch open.
     property var lockEdges: []
@@ -1409,9 +1413,10 @@ Singleton {
     // compositor's zones reads it to stay clear of the dock the way zone-respecting
     // ones do. `shown` is the thickness a full-width tray covers right now, pinned
     // or not: the top layer paints that tray as part of the wrapped frame.
+    // `length` is the dock's extent along its edge (0: unknown).
     // `concave` is the radius of the full-width rounded style's inward corners, which the
     // top layer draws at the ends of that tray.
-    function setDockInset(screenName, side, thickness, reserved, shown, concave, revealed, blurExtent) {
+    function setDockInset(screenName, side, thickness, reserved, shown, concave, revealed, blurExtent, length) {
         if (!screenName)
             return;
         const next = Object.assign({}, root.dockInsets);
@@ -1425,7 +1430,8 @@ Singleton {
                 "shown": shown > 0 ? shown : 0,
                 "concave": concave > 0 ? concave : 0,
                 "revealed": !!revealed,
-                "blurExtent": blurExtent > 0 ? blurExtent : thickness
+                "blurExtent": blurExtent > 0 ? blurExtent : thickness,
+                "length": length > 0 ? length : 0
             };
         root.dockInsets = next;
     }
@@ -1681,6 +1687,7 @@ Singleton {
         root.editModeMonitor = root._editRequestedMonitor !== "" ? root._editRequestedMonitor
             : (Hyprland.focusedMonitor?.name ?? Quickshell.primaryScreen?.name ?? "");
         root._editRequestedMonitor = "";
+        root._editKnownWindows = new Set(Array.from(HyprlandData.windowList ?? []).map(w => w.address));
         // Panels covering the desktop being edited close, and stay closed: the
         // sidebar open handlers refuse them for the length of the mode.
         root.policiesPanelOpen = false;
@@ -1789,6 +1796,41 @@ Singleton {
         }
     }
 
+    // The tablet's taskbar and app drawer stay in reach while editing, so an app can open
+    // under the mode's chrome. It ends the mode, and comes back with the user when the
+    // mode had parked the desktop on a workspace of its own. Dialogs the mode itself
+    // opens (a picture for a widget) are not apps, and neither is what was already open.
+    property var _editKnownWindows: null
+    readonly property var _editDialogClasses: /^(xdg-desktop-portal.*|zenity|kdialog|org\.kde\.kdialog)$/i
+
+    function _checkEditWindowOpened() {
+        if (!root.editMode || root._editKeepWorkspace || !PanelFamily.isTablet)
+            return;
+        const windows = Array.from(HyprlandData.windowList ?? []);
+        const known = root._editKnownWindows;
+        root._editKnownWindows = new Set(windows.map(w => w.address));
+        if (known === null)
+            return;
+        const ws = HyprlandData.monitors.find(m => m.name === root.editModeMonitor)?.activeWorkspace?.id;
+        const opened = windows.find(w => !known.has(w.address) && !w.pinned && w.workspace?.id === ws
+            && !root._editDialogClasses.test(w.class ?? "")
+            && !(w.class === "org.quickshell" && (w.title ?? "").startsWith("File Chooser")));
+        if (!opened)
+            return;
+        if (root._editSavedWorkspace !== 0 && ws === root._editTempWorkspace)
+            Quickshell.execDetached(["hyprctl", "dispatch",
+                `hl.dsp.window.move({ workspace = ${root._editSavedWorkspace}, follow = false, window = "address:${opened.address}" })`]);
+        root.editMode = false;
+    }
+
+    Connections {
+        target: HyprlandData
+        enabled: root.editMode && PanelFamily.isTablet
+        function onWindowListChanged() {
+            root._checkEditWindowOpened();
+        }
+    }
+
     function _editClearWorkspace() {
         root._editSavedWorkspace = 0;
         root._editTempWorkspace = 0;
@@ -1878,6 +1920,7 @@ Singleton {
         // the session menu cover it, media mode promotes the wallpaper over
         // everything, and Connect mode rebuilds the bar the mode will edit.
         function onScreenLockedChanged() {
+            root.lockHoverScreen = "";
             // The lock grabs the keyboard, so the Super release from Super+L
             // never reaches the workspaceNumber shortcut and superDown latches.
             root.superDown = false;
@@ -3680,15 +3723,8 @@ Singleton {
     readonly property bool zscrollLayoutActive: Persistent.states.hyprland.layout === "lua:zscroll"
 
     Connections {
-        target: Config.ready ? Config.options.bar : null
-        function onBarBackgroundStyleChanged() {
-            root.enforceSidebarStyle();
-        }
-    }
-
-    Connections {
-        target: Config.ready ? Config.options.sidebar : null
-        function onSidebarStyleChanged() {
+        target: ShellModePolicy
+        function onShouldForceDefaultChanged() {
             root.enforceSidebarStyle();
         }
     }

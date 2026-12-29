@@ -41,6 +41,8 @@ Button {
     property var pressedAction
     property var positionChangedAction
     property var canceledAction
+    // Opt in for controls where dragging off the button cancels the command.
+    property bool requireReleaseInside: false
 
     property bool useDynamicRadius: false
 
@@ -141,12 +143,19 @@ Button {
     property real bottomRightRadius: useDynamicRadius && dynamicRadius ? dynamicRadius.bottomRight : buttonEffectiveRadius
 
     property color colBackground: ColorUtils.transparentize(Appearance?.colors.colLayer1Hover, 1) || "transparent"
-    property color colBackgroundHover: Appearance?.colors.colLayer1Hover ?? "#E5DFED"
-    property color colBackgroundActive: Appearance?.colors.colLayer1Active ?? colBackgroundHover
+    // A solid fill answers in its own colour. The layer tones only suit a button without one:
+    // on a primary button they swapped the fill for the card's, under text meant for primary.
+    readonly property bool solidBackground: colBackground.a > 0.9
+    function solidState(amount: real): color {
+        const ink = colBackground.hslLightness > 0.5 ? 0 : 1;
+        return ColorUtils.mix(colBackground, Qt.rgba(ink, ink, ink, colBackground.a), 1 - amount);
+    }
+    property color colBackgroundHover: solidBackground ? solidState(0.08) : (Appearance?.colors.colLayer1Hover ?? "#E5DFED")
+    property color colBackgroundActive: solidBackground ? solidState(0.16) : (Appearance?.colors.colLayer1Active ?? colBackgroundHover)
     property color colBackgroundToggled: Appearance?.colors.colPrimary ?? "#65558F"
     property color colBackgroundToggledHover: Appearance?.colors.colPrimaryHover ?? "#77699C"
     property color colBackgroundToggledActive: Appearance?.colors.colPrimaryActive ?? colBackgroundToggledHover
-    property color colRipple: Appearance?.colors.colLayer1Active ?? "#D6CEE2"
+    property color colRipple: solidBackground ? solidState(0.2) : (Appearance?.colors.colLayer1Active ?? "#D6CEE2")
     property color colRippleToggled: Appearance?.colors.colPrimaryActive ?? "#D6CEE2"
     property real borderWidth: 0
     property color borderColor: Appearance?.colors.colOutline ?? "transparent"
@@ -280,6 +289,11 @@ Button {
             // Fade first: an action that closes the page destroys this button
             if (root.rippleEnabled && root.animationsEnabled)
                 root.fadeRipple();
+            if (root.requireReleaseInside && !root.contains(Qt.point(event.x, event.y))) {
+                if (root.canceledAction)
+                    root.canceledAction(event);
+                return;
+            }
             if (longPressTimer.fired) {
                 // Run the alt action on release, not when the timer fires. Opening a dialog
                 // while the finger is still down put its scrim under that finger, and the
@@ -425,8 +439,6 @@ Button {
                     opacity: 0
                     visible: root.animationsEnabled && ripple.rippling
                     readonly property bool rippling: opacity > 0 && width > 0 && height > 0
-                    property real implicitWidth: 0
-                    property real implicitHeight: 0
                     Behavior on opacity {
                         enabled: root.animationsEnabled
                         animation: Appearance?.animation.elementMoveFast.colorAnimation.createObject(this)

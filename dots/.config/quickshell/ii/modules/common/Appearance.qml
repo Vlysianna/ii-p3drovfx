@@ -604,7 +604,10 @@ Singleton {
         for (const screen of Object.keys(root.widgetSelfBlurScreens)) {
             const blur = (root.backgroundWidgetsTranslucent || root.desktopGlassScreens[screen] === true) && root.widgetSelfBlurScreens[screen] !== true;
             out += "hl.layer_rule({ name = 'ii:appearance:background-widgets:" + screen + "', match = { namespace = '^quickshell:backgroundWidgets:" + screen + "$' }, blur = "
-                + (blur ? "true" : "false") + ", ignore_alpha = " + root.backgroundWidgetsIgnoreAlpha + " }) ";
+                + (blur ? "true" : "false") + ", ignore_alpha = " + root.backgroundWidgetsIgnoreAlpha + " }) "
+                // Liquid Glass steps aside with the blur (integrations/hyprglass/panels.lua).
+                + "if ii_set_liquid_glass_layer_hidden then ii_set_liquid_glass_layer_hidden('quickshell:backgroundWidgets:" + screen + "', "
+                + (root.widgetSelfBlurScreens[screen] === true ? "true" : "false") + ") end ";
         }
         return out;
     }
@@ -634,7 +637,10 @@ Singleton {
             script += "hl.layer_rule({ name = 'ii:appearance:popup', match = { namespace = 'quickshell:popup' }, blur = false, blur_popups = false, ignore_alpha = 0.5 }) ";
         }
         script += "hl.layer_rule({ name = 'ii:appearance:bar', match = { namespace = 'quickshell:bar' }, blur = " + panelBlur + ", xray = " + xray + ", ignore_alpha = " + barA + " }) ";
-        script += "hl.layer_rule({ name = 'ii:appearance:dock', match = { namespace = 'quickshell:dock' }, blur = " + panelBlur + ", xray = " + xray + ", ignore_alpha = " + root.dockIgnoreAlpha + " }) ";
+        // order 1: under the other overlay surfaces. The dock and the island share a layer
+        // and the default order, so whichever was mapped last covered the other - and a tall
+        // island dashboard lost its last rows behind the dock.
+        script += "hl.layer_rule({ name = 'ii:appearance:dock', match = { namespace = 'quickshell:dock' }, blur = " + panelBlur + ", xray = " + xray + ", ignore_alpha = " + root.dockIgnoreAlpha + ", order = 1 }) ";
         script += "hl.layer_rule({ name = 'ii:appearance:island', match = { namespace = 'quickshell:floatingNotch' }, blur = " + panelBlur + ", xray = " + xray + ", ignore_alpha = " + root.islandIgnoreAlpha + " }) ";
         // The sidebars' body is colLayer0 too: the island's threshold keeps their
         // antialiased edges from blurring into a 1px ring.
