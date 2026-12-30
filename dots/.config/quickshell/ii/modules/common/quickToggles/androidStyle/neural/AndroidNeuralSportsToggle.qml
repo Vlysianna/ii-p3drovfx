@@ -26,13 +26,14 @@ NeuralTile {
     readonly property int buttonSize: Math.min(36, Math.max(26, Math.round(roomHeight * 0.24)))
     readonly property bool footer: !leaderboard && roomHeight >= 139 && roomWidth >= 144 && !!game?.lastPlay
 
+    card.lights: Qt.vector4d(1.00, 0.25, 0.13, 1.00)
     tooltipText: game ? (game.name || league) + " · " + status : Translation.tr("Neural Sports")
     actionName: multiple ? Translation.tr("Next game") : ""
     onActivated: SportsService.nextGame()
 
     // The loader owns exactly one subscription, even in a kept-warm sidebar.
     Loader {
-        active: root.live && SportsService.apiEnabled
+        active: root.polling && SportsService.apiEnabled
         sourceComponent: QtObject {
             Component.onCompleted: SportsService.acquireWidgetSubscriber()
             Component.onDestruction: SportsService.releaseWidgetSubscriber()

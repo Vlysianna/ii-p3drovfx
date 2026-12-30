@@ -21,6 +21,7 @@ NeuralTile {
     readonly property real seconds: live && length > 0 ? MprisController.trackPositionOf(player) : 0
     readonly property bool musicEnabled: Config.options.musicApp?.enable ?? true
 
+    card.lights: Qt.vector4d(1.00, 0.07, 0.47, 0.00)
     tooltipText: hasTrack ? title + (artist ? " · " + artist : "") : Translation.tr("Neural Media")
     actionName: !hasTrack && musicEnabled ? Translation.tr("Music") : ""
     onActivated: GlobalStates.openMusicApp()
@@ -29,7 +30,7 @@ NeuralTile {
     Timer {
         interval: 1000
         repeat: true
-        running: root.live && root.playing && root.length > 0 && (record.visible || seek.active)
+        running: root.polling && root.playing && root.length > 0 && (record.visible || seek.active)
         onTriggered: root.player?.positionChanged()
     }
 
