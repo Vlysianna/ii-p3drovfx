@@ -711,6 +711,9 @@ Singleton {
     /// [{ iface, mac, broadcast, wifi }] from the helper: what a phone needs to wake this PC.
     property var wakeTargets: []
     property bool discovery: false
+    /// The running helper takes files over UDP. An update can replace this file before its
+    /// binary, and a phone told so by the shell alone would open a lane the old one refuses.
+    property bool laneUdp: false
     /// "" or what last went wrong (a port in use, a broken state dir).
     property string lastError: ""
 
@@ -764,6 +767,7 @@ Singleton {
         .concat(root.deckEnabled ? ["deck", "appIcons", "deckFocus"] : [])
         .concat(root.wallpaperEnabled ? ["wallpaper"] : [])
         .concat(root.wallSyncEnabled ? ["wallSave"] : [])
+        .concat(PhoneWallService.enabled ? ["phoneWall"] : [])
         .concat(root.callsEnabled ? ["calls"] : [])
         .concat(root.notifsEnabled ? ["notifs", "notifFilter"] : [])
         .concat(root.shareEnabled ? ["share"] : [])
@@ -791,6 +795,7 @@ Singleton {
         .concat(root.usageEnabled ? ["usage"] : [])
         .concat(root.vitalsEnabled ? ["vitals"] : [])
         .concat(["mirrorRadio", "quiet", "have", "fileLane"])
+        .concat(root.laneUdp ? ["fileLaneUdp"] : [])
 
     /// True while at least one wireless scrcpy session is active on the shell.
     property bool mirrorActive: false
@@ -5066,6 +5071,8 @@ Singleton {
             root.sendTo(dev, { t: "ok", id: id });
             return;
         }
+        if (ev.purpose === "phoneWall")
+            return PhoneWallService.handleFile(dev, id, path, name, refuse);
         // A launcher icon for the Android Apps page, into the cache that page reads.
         if (ev.purpose === "launcherIcon") {
             const pkg = name.replace(/\.png$/, "");
@@ -5886,9 +5893,9 @@ Singleton {
 
     // ── Web protocol: filtered hello, theme topic and message allowlist ──
     readonly property var _webExcludedCaps: [
-        "calls", "notifs", "notifFilter", "phoneData", "dnd", "media", "files", "gallery",
+        "calls", "notifs", "notifFilter", "phoneData", "phoneWall", "dnd", "media", "files", "gallery",
         "usage", "vitals", "wallSave", "pcLink", "wakeRelay", "shots", "mirrorRadio",
-        "unlockBio", "screenUdp", "fileLane"
+        "unlockBio", "screenUdp", "fileLane", "fileLaneUdp"
     ]
     readonly property var _webAllowedTypes: ["cmd", "ping", "sub", "unsub", "get", "present", "draw", "screen", "camera", "mic", "caps"]
     readonly property var _webAllowedCmds: [
@@ -6169,6 +6176,9 @@ Singleton {
             if (root.usageEnabled)
                 root._savePhoneUsage(dev, m);
             return;
+        case "phoneWall":
+            PhoneWallService.handleMessage(dev, m);
+            return;
         case "vitals":
         case "vitalsRoute":
             if (dev === root.vitalsDev)
@@ -6187,6 +6197,7 @@ Singleton {
             const next = Object.assign({}, root.phoneCaps);
             next[dev] = Array.isArray(m.caps) ? m.caps.map(String) : [];
             root.phoneCaps = next;
+            PhoneWallService.handleCaps(dev, prevCaps, next[dev]);
             if (root.pcLiveEnabled && !prevCaps.includes("pcLive") && next[dev].includes("pcLive")) {
                 if (dev !== root.liveDev || (wasPcLiveActive && (!livePush.running || root._liveKey === (root._sentKeys["pcLive"] ?? ""))))
                     root.sendTo(dev, root._pcLive());
@@ -6349,6 +6360,7 @@ Singleton {
             root.wakeTargets = ev.wake ?? [];
             root.send({ op: "config", media: root.mediaEnabled, touchpad: root.touchpadEnabled, present: root.presentEnabled, pcLink: root.pcLinkEnabled });
             root.discovery = ev.discovery === true;
+            root.laneUdp = ev.laneUdp === true;
             if (root.pairingRequested && !root.pairing)
                 root.send({ op: "pair" });
             IiWebService.onHelperReady();
@@ -6424,6 +6436,10 @@ Singleton {
                 root.peers = root.peers.concat([{ id: String(ev.dev.id), name: String(ev.dev.name ?? ""), model: String(ev.dev.model ?? ""), pairedAt: Date.now(), lastSeen: Date.now() }]);
             break;
         case "connected": {
+            // A phone that reconnects before its old socket times out replaces it without
+            // a `disconnected` event; drop any stale quiet state before pushing topics.
+            delete root._quietDevs[ev.dev];
+            delete root._held[ev.dev];
             // hello first; assigning `connections` then makes the topics live, which
             // sends them to the first phone.
             const wasLive = root.anyConnected;
