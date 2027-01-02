@@ -20,6 +20,14 @@ import "utilities/DockUtilityCatalog.js" as DockUtilityCatalog
 
 Item {
     id: root
+    // Keep the slot, island and drag geometry in one logical coordinate system.
+    // mapToItem(root, ...) then converts input automatically. Undo the reflection
+    // at the content boundary so icons, text and media keep their orientation.
+    readonly property bool rtlOrder: !root.isVertical && Config.dockRtl
+    transform: Scale {
+        origin.x: root.width / 2
+        xScale: root.rtlOrder ? -1 : 1
+    }
 
     signal togglePinRequested
 
@@ -465,7 +473,7 @@ Item {
         // this stays independent of the lens it drives.
         root.magnificationPointerTarget = root.isVertical
             ? point.y - item.height / 2 + root.baseVisualHeight / 2
-            : point.x - item.width / 2 + root.baseVisualWidth / 2;
+            : (root.rtlOrder ? item.width - point.x : point.x) - item.width / 2 + root.baseVisualWidth / 2;
     }
 
     function _stepMagnification(dt) {
@@ -2785,6 +2793,27 @@ Item {
             }
         }
 
+        // A newly pinned app joins the pinned ones, before the open ones.
+        var leftoverPinned = remainingApps.filter(a => a.appData?.pinned ?? false);
+        if (leftoverPinned.length > 0) {
+            remainingApps = remainingApps.filter(a => !(a.appData?.pinned ?? false));
+            var pinnedTarget = -1;
+            for (var pi = result.length - 1; pi >= 0; pi--) {
+                if (result[pi].type === "app" && (result[pi].appData?.pinned ?? false)) {
+                    pinnedTarget = pi + 1;
+                    break;
+                }
+            }
+            if (pinnedTarget === -1)
+                pinnedTarget = result.findIndex(r => r.type === "app");
+            if (pinnedTarget !== -1) {
+                for (var pm = 0; pm < leftoverPinned.length; pm++)
+                    result.splice(pinnedTarget + pm, 0, leftoverPinned[pm]);
+            } else {
+                remainingApps = leftoverPinned.concat(remainingApps);
+            }
+        }
+
         if (remainingApps.length > 0) {
             var targetIndex = -1;
             for (var idx = result.length - 1; idx >= 0; idx--) {
@@ -3478,6 +3507,7 @@ Item {
                 visible: extent > 0.5
                 width: root.isVertical ? root.buttonSlotSize : extent
                 height: root.isVertical ? extent : root.buttonSlotHeight
+                mirrorIcon: root.rtlOrder
                 symbol: root.externalDragIcon
                 slotSize: root.buttonSlotSize
                 dimmed: root.fileDropAppIndex >= 0
@@ -3509,6 +3539,7 @@ Item {
                 visible: extent > 0.5
                 width: root.isVertical ? root.buttonSlotSize : extent
                 height: root.isVertical ? extent : root.buttonSlotHeight
+                mirrorIcon: root.rtlOrder
                 symbol: root.externalDragIcon
                 slotSize: root.buttonSlotSize
                 dimmed: root.fileDropAppIndex >= 0
@@ -3873,7 +3904,11 @@ Item {
                 scale: 0.55 + 0.45 * Math.max(0, Math.min(1, delegateWrapper.revealProgress))
                 visible: delegateWrapper.revealProgress > 0.01
                 enabled: !delegateWrapper.isExiting
-                transform: [itemSprings.squash, itemSprings.turn, foldScale, itemSprings.shift, foldShift]
+                property Scale contentOrientation: Scale {
+                    origin.x: contentLoader.width / 2
+                    xScale: root.rtlOrder ? -1 : 1
+                }
+                transform: [contentLoader.contentOrientation, itemSprings.squash, itemSprings.turn, foldScale, itemSprings.shift, foldShift]
 
                 // Expose delegate data so loaded components can access it via parent
                 readonly property var _itemData: delegateWrapper.itemData
@@ -3967,6 +4002,7 @@ Item {
 
             Loader {
                 anchors.fill: contentLoader
+                transform: [contentLoader.contentOrientation]
                 // The item's content grows by itself inside contentLoader: the plate,
                 // the badge and the handle follow it, from the same edge.
                 scale: contentLoader.scale * delegateWrapper._magnificationScale
@@ -3992,6 +4028,7 @@ Item {
                 width: root.isVertical ? parent.width : delegateWrapper.fileGap
                 height: root.isVertical ? delegateWrapper.fileGap : parent.height
                 sourceComponent: DockFileGhost {
+                    mirrorIcon: root.rtlOrder
                     symbol: root.externalDragIcon
                     slotSize: root.buttonSlotSize
                     dimmed: root.fileDropAppIndex >= 0
@@ -3999,6 +4036,7 @@ Item {
             }
             // The app a held file would open in.
             Loader {
+                transform: Scale { origin.x: Appearance.sizes.dockButtonSize / 2; xScale: root.rtlOrder ? -1 : 1 }
                 active: root.fileDropAppIndex === delegateWrapper.delegateIndex && !root._isTrash(delegateWrapper.itemData)
                 z: 6
                 x: contentLoader.x + (contentLoader.width - width) / 2
@@ -4028,6 +4066,7 @@ Item {
             Loader {
                 anchors.fill: parent
                 z: 5
+                transform: Scale { origin.x: delegateWrapper.width / 2; xScale: root.rtlOrder ? -1 : 1 }
                 readonly property bool _dropArmed: root.dragging && root.isGroupDropTarget(delegateWrapper.delegateIndex)
                 readonly property bool _dropBuilding: root.dragging && root.isGroupDropCandidate(delegateWrapper.delegateIndex)
                 active: _dropArmed || _dropBuilding

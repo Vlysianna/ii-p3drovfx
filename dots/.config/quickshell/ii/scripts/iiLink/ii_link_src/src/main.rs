@@ -32,6 +32,7 @@ use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -130,6 +131,8 @@ struct Shared {
     pc_files: HashMap<String, pclink::FileLane>,
     /// Files waiting for their lane (lane.rs), by token.
     lanes: HashMap<[u8; 32], lane::Job>,
+    /// Files on their way to a phone over a lane, by phone and id: what stops each.
+    sending: HashMap<(String, u64), std::sync::Weak<AtomicBool>>,
     /// Phones that take files over a lane (cap `fileLane` in their `caps`).
     lane_phones: HashSet<String>,
     /// Paired web devices (web.rs), their sockets, and HTTP listener state.
@@ -983,13 +986,30 @@ fn handle_op(state: &State, line: &str) {
                 .unwrap_or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
             let delete = op["delete"].as_bool().unwrap_or(false);
             let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            emit(json!({"ev": "fileSendStart", "dev": dev, "id": id, "size": size}));
             if lanes && (lane::MIN_SIZE..=lane::MAX_SIZE).contains(&size) {
-                let job = lane::Job::Down { dev: dev.clone(), id, path, size, delete, purpose: op["purpose"].clone(), name: name.clone() };
+                let stop = Arc::new(AtomicBool::new(false));
+                {
+                    let mut s = state.lock().unwrap();
+                    s.sending.retain(|_, stop| stop.strong_count() > 0);
+                    s.sending.insert((dev.clone(), id), Arc::downgrade(&stop));
+                }
+                let job = lane::Job::Down { dev: dev.clone(), id, path, size, delete, purpose: op["purpose"].clone(), name: name.clone(), stop };
                 let token = lane::offer(state, job);
                 let _ = tx.send(Message::text(lane::header(id, &op["purpose"], &name, size, Some(&token)).to_string()));
                 return;
             }
             send_file_ws(dev, tx, id, path, 0, op["purpose"].clone(), name, delete);
+        }
+        // A file for a phone the shell gives up: `fileSendFailed` follows. Only over a lane;
+        // what goes over the link's socket is small and already queued.
+        "cancelFile" => {
+            let (dev, id) = (op["dev"].as_str().unwrap_or("").to_string(), op["id"].as_u64().unwrap_or(0));
+            if lane::take_down(state, &dev, id).is_some() {
+                emit(json!({"ev": "fileSendFailed", "dev": dev, "id": id}));
+            } else if let Some(stop) = state.lock().unwrap().sending.remove(&(dev, id)).and_then(|s| s.upgrade()) {
+                stop.store(true, Ordering::Relaxed);
+            }
         }
         "pcPairOpen" | "pcPairJoin" | "pcSend" | "pcUnpair" | "pcSendFile" | "pcShelf" | "pcWake" | "pcDiscover" | "pcPairClose" => pclink::op(state, &op),
         "web" => web::op(state, &op),
@@ -1069,10 +1089,16 @@ async fn discovery(sock: Arc<UdpSocket>, state: State) {
 /// and after a resume, to each one's last address and the LAN broadcast. A phone in the
 /// background otherwise waits out its backoff, which only counts its awake time, so it can
 /// take many minutes to notice a PC that just booted.
+///
+/// Every phone on the LAN hears the broadcast, and one already connected takes it for the PC
+/// having lost its socket (apps up to 1.7.2 drop it on the spot, unless it is under 10 s old).
+/// So with some phone connected the later ones go only to the phones that are away.
 async fn announce(sock: Arc<UdpSocket>, state: State) {
     let _ = sock.set_broadcast(true);
     // The network may still be settling at login: a few tries, the last ones far apart.
     const BURST: [u64; 5] = [0, 3, 10, 30, 90];
+    /// How many of them are broadcast whoever is connected.
+    const SETTLING: usize = 3;
     let mut burst_at = tokio::time::Instant::now();
     let mut next = 0;
     // A suspend stops the monotonic clock but not the wall clock: the gap is a resume.
@@ -1104,13 +1130,28 @@ async fn announce(sock: Arc<UdpSocket>, state: State) {
                 continue;
             }
             let msg = format!("iilink!{}", json!({"iilink": 1, "port": s.port, "fp": s.fingerprint, "name": s.name}));
-            let targets: Vec<IpAddr> = away.iter().filter_map(|p| p.addr.parse().ok()).collect();
-            (msg, s.port, targets)
+            let all = next <= SETTLING || s.conns.is_empty();
+            (msg, s.port, announce_targets(&s.peers, |id| s.conns.contains_key(id), all))
         };
-        for ip in targets.into_iter().chain(std::iter::once(IpAddr::from([255, 255, 255, 255]))) {
+        for ip in targets {
             let _ = sock.send_to(msg.as_bytes(), SocketAddr::new(ip, port)).await;
         }
     }
+}
+
+/// Where an announce goes: the last address of each phone that is away, unless a connected one
+/// has it now (the router gave it to someone else), and everyone when `all`.
+fn announce_targets(peers: &[Peer], connected: impl Fn(&str) -> bool, all: bool) -> Vec<IpAddr> {
+    let taken: Vec<&str> = peers.iter().filter(|p| connected(&p.id)).map(|p| p.addr.as_str()).collect();
+    let mut targets: Vec<IpAddr> = peers
+        .iter()
+        .filter(|p| !connected(&p.id) && !taken.contains(&p.addr.as_str()))
+        .filter_map(|p| p.addr.parse().ok())
+        .collect();
+    if all {
+        targets.push(IpAddr::from([255, 255, 255, 255]));
+    }
+    targets
 }
 
 // ── Main ─────────────────────────────────────────────────────────────────
@@ -1232,6 +1273,7 @@ async fn main() {
         pc_dialing: HashMap::new(),
         pc_files: HashMap::new(),
         lanes: HashMap::new(),
+        sending: HashMap::new(),
         lane_phones: HashSet::new(),
         web_peers,
         web_conns: HashMap::new(),
@@ -1280,5 +1322,30 @@ async fn main() {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod announce_tests {
+    use super::*;
+
+    fn peer(id: &str, addr: &str) -> Peer {
+        Peer { id: id.into(), name: String::new(), model: String::new(), token_hash: String::new(), paired_at: 0, last_seen: 0, addr: addr.into() }
+    }
+
+    /// An old phone, paired and never around, must not have the connected one told it lost its
+    /// socket: neither by broadcast nor at an address the router has since given to it.
+    #[test]
+    fn a_connected_phone_is_left_alone() {
+        let all = IpAddr::from([255, 255, 255, 255]);
+        let here = peer("here", "192.168.0.10");
+        let old = peer("old", "192.168.0.10");
+        let away = peer("away", "192.168.0.11");
+        let peers = [here, old, away];
+        let up = |id: &str| id == "here";
+        let theirs: IpAddr = "192.168.0.11".parse().unwrap();
+        assert_eq!(announce_targets(&peers, up, false), vec![theirs]);
+        assert_eq!(announce_targets(&peers, up, true), vec![theirs, all]);
+        assert_eq!(announce_targets(&[peer("never", "")], |_| false, true), vec![all]);
     }
 }

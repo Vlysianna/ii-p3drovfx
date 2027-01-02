@@ -334,6 +334,13 @@ Item {
 
         command: ["bash", "-c", ""]
 
+        // A run stopped for this one ends, and may still print, after its entry was replaced.
+        property string printedEntry: ""
+        onStarted: {
+            decodeProc.buffer = [];
+            decodeProc.printedEntry = decodeProc.targetEntry;
+        }
+
         stdout: SplitParser {
             onRead: line => {
                 decodeProc.buffer.push(line);
@@ -341,7 +348,7 @@ Item {
         }
 
         onExited: (exitCode, exitStatus) => {
-            if (exitCode === 0 && targetEntry === root.selectedEntry) {
+            if (exitCode === 0 && decodeProc.printedEntry === root.selectedEntry) {
                 root.selectedDecodedContent = decodeProc.buffer.join("\n");
             }
         }
@@ -873,11 +880,15 @@ Item {
                                     color: Appearance.colors.colSurfaceContainerHighest
                                     clip: true
 
-                                    CliphistImage {
-                                        entry: entryRow.rawEntry
-                                        maxWidth: 36
-                                        maxHeight: 36
+                                    // Only for a picture: a text row's would be decoded too.
+                                    Loader {
                                         anchors.centerIn: parent
+                                        active: entryRow.isImage
+                                        sourceComponent: CliphistImage {
+                                            entry: entryRow.rawEntry
+                                            maxWidth: 36
+                                            maxHeight: 36
+                                        }
                                     }
                                 }
 

@@ -187,7 +187,7 @@ Singleton {
     property bool _autoInstalling: false
     /// The stamp's third field (see rust-helpers.sh): "built" here or "prebuilt".
     readonly property bool _builtHere: root._stamp.split(/\s+/)[2] === "built"
-    readonly property bool _helperNeedsInstall: (root.enabled || IiWebService.wanted) && root.wanted && root.probed
+    readonly property bool _helperNeedsInstall: root._inShell && (root.enabled || IiWebService.wanted) && root.wanted && root.probed
         && root._stampRead && !root._builtHere
         && root.helperBuild.prebuilt && (!root.binaryPresent || root.helperBuild.outdated)
     on_HelperNeedsInstallChanged: {
@@ -4835,7 +4835,7 @@ Singleton {
         const dev = root._peerOf(deviceId);
         if (root.connections[dev] === undefined || !path)
             return false;
-        root.send({ op: "sendFile", dev: dev, id: 800000 + root._fileSerial++, path: path, purpose: "share" });
+        PhoneTransfers.send(dev, root._devName(dev), String(path));
         return true;
     }
 
@@ -5059,6 +5059,7 @@ Singleton {
         const refuse = code => {
             Quickshell.execDetached(["rm", "-f", "--", path]);
             root.sendTo(dev, { t: "err", id: id, code: code });
+            PhoneTransfers.failed("in", dev, id);
         };
         if (root._isWeb(dev) && !root._webAllowedFilePurposes.includes(String(ev.purpose ?? "")))
             return refuse("disabled");
@@ -5200,6 +5201,7 @@ Singleton {
             if (code !== 0 || dest === "") {
                 if (root._transferMatches(p.dev, p.id))
                     root._setTransfer({ state: "failed" });
+                PhoneTransfers.failed("in", p.dev, p.id);
                 return root.sendTo(p.dev, { t: "err", id: p.id, code: "write" });
             }
             if (p.target === "ai") {
@@ -5211,6 +5213,7 @@ Singleton {
             // The popup turns into "Received", with Open and Show in folder.
             if (root._transferMatches(p.dev, p.id))
                 root._setTransfer({ state: "done", path: dest, name: dest.split("/").pop() });
+            PhoneTransfers.finished("in", p.dev, p.id, dest);
             root.sendTo(p.dev, { t: "ok", id: p.id });
         }
     }
@@ -5700,22 +5703,19 @@ Singleton {
     }
 
     // ── Public API ──────────────────────────────────────────────────────
-    // Settings is its own process. The helper's port takes one owner, so when the shell runs
-    // it, Settings starts none: it shows what the shell writes and asks it to pair over IPC.
+    // Settings is its own process (II_SETTINGS_APP=1). Only the main shell owns
+    // the `ii_link` helper process and port 47210; Settings never spawns a
+    // second helper, mirrors status from the shell's snapshot, and forwards
+    // pairing/peer actions over IPC.
     readonly property bool _inShell: Quickshell.env("II_SETTINGS_APP") !== "1"
-    /// The shell answered (or never will): until then Settings does not know who runs it.
-    property bool _shellKnown: root._inShell
-    property bool _shellRuns: false
-    Timer {
-        interval: 2000
-        running: !root._shellKnown
-        onTriggered: root._shellKnown = true
-    }
 
     /// What Settings needs of the phone's side, written by the shell (IiWebService's snapshot).
     function settingsStatus(includeTransient): var {
         return {
             running: root.wanted && root.binaryPresent,
+            helperRunning: root.running,
+            connections: root.connections,
+            phoneStatus: root.phoneStatus,
             pairing: includeTransient ? root.pairing : null,
             pairingRequested: includeTransient ? root.pairingRequested : false,
             lastPaired: includeTransient ? root.lastPaired : null,
@@ -5724,21 +5724,27 @@ Singleton {
     }
 
     function applySettingsStatus(d, fresh): void {
-        if (root._inShell || !fresh || !d || typeof d !== "object")
+        if (root._inShell || !d || typeof d !== "object")
             return;
-        root._shellRuns = d.running === true;
-        root._shellKnown = true;
-        if (!root._shellRuns)
-            return;
-        root.pairing = d.pairing ?? null;
-        root.pairingRequested = d.pairingRequested === true;
-        root.lastPaired = d.lastPaired ?? null;
+        root.running = d.helperRunning !== undefined ? (d.helperRunning === true) : (d.running === true);
+        root.connections = (d.connections && typeof d.connections === "object" && !Array.isArray(d.connections))
+            ? d.connections : ({});
+        root.phoneStatus = (d.phoneStatus && typeof d.phoneStatus === "object") ? d.phoneStatus : null;
         root.lastError = String(d.lastError ?? "");
+        if (fresh) {
+            root.pairing = d.pairing ?? null;
+            root.pairingRequested = d.pairingRequested === true;
+            root.lastPaired = d.lastPaired ?? null;
+        } else {
+            root.pairing = null;
+            root.pairingRequested = false;
+            root.lastPaired = null;
+        }
     }
 
     function startPairing(): void {
         root.lastPaired = null;
-        if (root._shellRuns) {
+        if (!root._inShell) {
             IiWebService._callShell("pair");
             return;
         }
@@ -5749,7 +5755,7 @@ Singleton {
     }
 
     function cancelPairing(): void {
-        if (root._shellRuns) {
+        if (!root._inShell) {
             IiWebService._callShell("cancelPairing");
             return;
         }
@@ -5760,7 +5766,7 @@ Singleton {
     }
 
     function unpair(id): void {
-        if (root._shellRuns)
+        if (!root._inShell)
             IiWebService._callShell("unpair", [id]);
         else if (root.running)
             root.send({ op: "unpair", id: String(id) });
@@ -5769,6 +5775,10 @@ Singleton {
     }
 
     function disconnect(id): void {
+        if (!root._inShell) {
+            IiWebService._callShell("disconnect", [id]);
+            return;
+        }
         root.send({ op: "kick", dev: String(id) });
     }
 
@@ -6089,6 +6099,13 @@ Singleton {
         }
         case "ping":
             root.sendTo(dev, { t: "pong", id: Number(m.id ?? 0) });
+            return;
+        // The phone's word on a file sent to it.
+        case "ok":
+            PhoneTransfers.finished("out", dev, m.id, "");
+            return;
+        case "err":
+            PhoneTransfers.failed("out", dev, m.id, m.code);
             return;
         case "quiet":
             root._setQuiet(dev, m.on === true);
@@ -6507,9 +6524,23 @@ Singleton {
                     name: String(ev.name ?? ""), size: Number(ev.size ?? 0), received: 0, state: "receiving", path: ""
                 };
                 GlobalStates.phoneFilePopupOpen = true;
+                PhoneTransfers.incoming(root.transfer.dev, root.transfer.from, root.transfer.id, root.transfer.name, root.transfer.size);
             }
             break;
+        case "fileSendStart":
+            PhoneTransfers.progress("out", String(ev.dev), ev.id, 0, Number(ev.size ?? 0));
+            break;
+        case "fileSendProgress":
+            PhoneTransfers.progress("out", String(ev.dev), ev.id, Number(ev.sent ?? 0), Number(ev.size ?? 0));
+            break;
+        case "fileSent":
+            PhoneTransfers.sent(String(ev.dev), ev.id);
+            break;
+        case "fileSendFailed":
+            PhoneTransfers.failed("out", String(ev.dev), ev.id);
+            break;
         case "fileProgress":
+            PhoneTransfers.progress("in", String(ev.dev), ev.id, Number(ev.received ?? 0), 0);
             if (root._transferMatches(String(ev.dev), ev.id))
                 root._setTransfer({ received: Number(ev.received ?? 0) });
             break;
@@ -6537,6 +6568,7 @@ Singleton {
             PhoneGalleryService.handleEvent(ev);
             break;
         case "fileAbort":
+            PhoneTransfers.failed("in", String(ev.dev), ev.id);
             if (root._transferMatches(String(ev.dev), ev.id) && root.transfer.state === "receiving")
                 root._setTransfer({ state: "failed" });
             break;
@@ -6569,6 +6601,9 @@ Singleton {
         }
         function unpair(id: string): void {
             root.unpair(id);
+        }
+        function disconnect(id: string): void {
+            root.disconnect(id);
         }
         function webPair(): void {
             IiWebService.startPairing();
@@ -6908,7 +6943,7 @@ Singleton {
 
     Process {
         id: helper
-        running: root.wanted && root.probed && root.binaryPresent && !root._restarting && root._shellKnown && !root._shellRuns
+        running: root._inShell && root.wanted && root.probed && root.binaryPresent && !root._restarting
         stdinEnabled: true
         command: [root.binaryPath, "--state-dir", root.stateDir, "--port", String(root.port)]
 

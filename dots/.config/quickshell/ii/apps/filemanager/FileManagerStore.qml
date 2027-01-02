@@ -47,6 +47,11 @@ QtObject {
     property bool smoothScroll: true
     property real uiScale: 1.0                // 0.75 .. 1.30 (multiplier over ScreenFitScale auto-fit)
     property real sidebarScale: 1.0           // 0.85 .. 1.35 (proportion/scale for left rail & right details panel)
+    property real sidebarWidth: 276           // 200 .. 480, before the scale; dragged by its edge
+    property string sidebarDensity: "comfortable" // "comfortable" | "compact" | "dense"
+    property bool sidebarClipboard: true      // what is ready to paste, over the trash
+    property var dateGroups: ({})             // { path: bool }, the folders where it was chosen
+    property var foldedGroups: ({})           // { "path|group": true }, until the app closes
     property bool simpleIcons: false
     onSimpleIconsChanged: FileManagerStyle.simpleIcons = store.simpleIcons
     property bool packIcons: false
@@ -66,6 +71,43 @@ QtObject {
         if (Math.abs(store.sidebarScale - clamped) < 0.001)
             return;
         store.sidebarScale = clamped;
+        store.scheduleSave();
+    }
+    function setSidebarWidth(val: real): void {
+        store.sidebarWidth = Math.max(200, Math.min(480, Math.round(val)));
+        store.scheduleSave();
+    }
+
+    /// Under a header for each date: only the folders where it was turned on.
+    function groupsByDate(loc: string): bool {
+        return store.dateGroups[loc] ?? false;
+    }
+    function setGroupsByDate(loc: string, on: bool): void {
+        store.dateGroups = Object.assign({}, store.dateGroups, { [loc]: on });
+        store.scheduleSave();
+    }
+    function foldGroup(loc: string, key: string, folded: bool): void {
+        store.foldedGroups = Object.assign({}, store.foldedGroups, { [`${loc}|${key}`]: folded });
+    }
+
+    /// The view of every folder that has none chosen for itself, the open ones included.
+    function setDefaultView(view: string): void {
+        const old = store.defaultView;
+        store.defaultView = view;
+        // Older versions wrote the view down with any other choice about a folder (its order, the
+        // size of its tiles), so one equal to the old default was not chosen: let it follow.
+        const prefs = {};
+        for (const path in store.folderPrefs ?? {}) {
+            const pref = Object.assign({}, store.folderPrefs[path]);
+            if (pref.view === old)
+                delete pref.view;
+            if (Object.keys(pref).length > 0)
+                prefs[path] = pref;
+        }
+        store.folderPrefs = prefs;
+        store.tabs = (store.tabs ?? []).map(t => Object.assign({}, t, {
+            panes: t.panes.map(p => Object.assign({}, p, { view: store._folderPrefPatch(p.history[p.idx]).view ?? view }))
+        }));
         store.scheduleSave();
     }
     signal typeToSearchRequested(string ch)
@@ -104,6 +146,7 @@ QtObject {
     property var toast: null                  // { id, text, icon, undoLabel, undoFn } | null
     property bool prefsLoaded: false
     property bool connectServerOpen: false
+    property var serverRetry: null              // { uri, username, domain, error } the connect sheet opens filled with
     property string renamingServerUri: ""      // saved server whose name is being edited in the connect sheet
     onConnectServerOpenChanged: {
         if (!store.connectServerOpen)
@@ -538,6 +581,28 @@ QtObject {
         return null;
     }
 
+    /// Mount -> the name of the drive, phone or server there, as the sidebar shows it: the folder
+    /// itself is often a number or an address. A server the user renamed goes by that name.
+    readonly property var rootNames: {
+        const named = {};
+        for (const srv of Fmt.asList(store.savedServers))
+            if (srv?.uri && srv.renamed && srv.label)
+                named[Fmt.serverKey(srv.uri)] = srv;
+        const out = {};
+        for (const r of FileManagerService.roots ?? []) {
+            const mount = String(r.mount ?? "").replace(/\/+$/, "");
+            if (!mount)
+                continue;
+            const srv = r.type === "network" && r.uri ? named[Fmt.serverKey(r.uri)] : undefined;
+            out[mount] = String(srv?.label || r.label || mount.split("/").pop());
+            // An address with a folder in it opens there, not at the top of the server.
+            const inside = srv && !/^smb:/i.test(srv.uri) ? String(srv.uri).replace(/^\w+:\/\/[^\/]+\/*|\/+$/g, "") : "";
+            if (inside)
+                out[`${mount}/${decodeURIComponent(inside)}`] = out[mount];
+        }
+        return out;
+    }
+
     function locationLabel(loc: string): string {
         const key = String(loc ?? "");
         if (key.startsWith("tag:"))
@@ -555,6 +620,8 @@ QtObject {
         if (key === store.homePath)
             return "Home folder";
         const trimmed = key.replace(/\/+$/, "");
+        if (store.rootNames[trimmed])
+            return store.rootNames[trimmed];
         const slash = trimmed.lastIndexOf("/");
         return slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
     }
@@ -614,15 +681,13 @@ QtObject {
     function _folderPrefPatch(loc: string): var {
         if (!store.rememberFolderView || store.isVirtual(loc))
             return {};
-        const prefs = (store.folderPrefs && store.folderPrefs[loc]) ? store.folderPrefs[loc] : null;
-        if (!prefs)
-            return {
-                view: store.defaultView,
-                sort: store.defaultSort,
-                dir: store.defaultSortDir,
-                tile: store.defaultTileSize
-            };
-        const patch = {};
+        const prefs = store.folderPrefs?.[loc] ?? {};
+        const patch = {
+            view: store.defaultView,
+            sort: store.defaultSort,
+            dir: store.defaultSortDir,
+            tile: store.defaultTileSize
+        };
         if (prefs.view === "grid" || prefs.view === "list")
             patch.view = prefs.view;
         if (prefs.sort)
@@ -981,12 +1046,12 @@ QtObject {
         const savePerFolder = store.rememberFolderView && targetLoc && !store.isVirtual(targetLoc) && nextPaneState && hasViewPatch;
         if (savePerFolder) {
             const copy = Object.assign({}, store.folderPrefs ?? {});
-            copy[targetLoc] = {
-                view: nextPaneState.view,
-                sort: nextPaneState.sort,
-                dir: nextPaneState.dir,
-                tile: nextPaneState.tile
-            };
+            // Only what was chosen: the rest goes on following the defaults.
+            const pref = Object.assign({}, copy[targetLoc]);
+            for (const key of ["view", "sort", "dir", "tile"])
+                if (patch[key] !== undefined)
+                    pref[key] = patch[key];
+            copy[targetLoc] = pref;
             store.folderPrefs = copy;
             dirty = true;
         } else if (hasViewPatch) {
@@ -1382,7 +1447,7 @@ QtObject {
         if (list.length === 0)
             return;
         const mode = op === "cut" ? "cut" : "copy";
-        store.clip = { paths: list, op: mode };
+        store.clip = { paths: list, op: mode, at: Date.now() };
         FileManagerService.syncSystemClipboard(list, mode);
         store.showToast(
             `${list.length} ${list.length === 1 ? "item" : "items"} ${mode === "cut" ? "cut" : "copied"}`,
@@ -1390,6 +1455,20 @@ QtObject {
             "",
             null
         );
+    }
+
+    /// Takes what another app put on the clipboard since, files or not. Called when the window is
+    /// back in front, so Paste and the sidebar never offer something that is no longer there.
+    function refreshClip(): void {
+        if (Date.now() - (store.clip?.at ?? 0) < 1500)
+            return; // ours is still on its way there
+        FileManagerService.readSystemClipboard("", res => {
+            const paths = res?.ok && res.kind === "files" ? Fmt.asList(res.paths).map(String) : [];
+            const mine = Fmt.asList(store.clip?.paths);
+            if (paths.join("\n") === mine.join("\n"))
+                return;
+            store.clip = paths.length > 0 ? { paths: paths, op: res.op === "cut" ? "cut" : "copy", at: 0 } : null;
+        });
     }
 
     function clearClip(): void {
@@ -1505,6 +1584,14 @@ QtObject {
             store.uiScale = Math.round(parsed.uiScale * 100) / 100;
         if (typeof parsed.sidebarScale === "number" && parsed.sidebarScale >= 0.85 && parsed.sidebarScale <= 1.35)
             store.sidebarScale = Math.round(parsed.sidebarScale * 100) / 100;
+        if (parsed.sidebarWidth >= 200 && parsed.sidebarWidth <= 480)
+            store.sidebarWidth = parsed.sidebarWidth;
+        if (["comfortable", "compact", "dense"].includes(parsed.sidebarDensity))
+            store.sidebarDensity = parsed.sidebarDensity;
+        if (typeof parsed.sidebarClipboard === "boolean")
+            store.sidebarClipboard = parsed.sidebarClipboard;
+        if (parsed.dateGroups && typeof parsed.dateGroups === "object")
+            store.dateGroups = parsed.dateGroups;
         if (typeof parsed.simpleIcons === "boolean")
             store.simpleIcons = parsed.simpleIcons;
         if (typeof parsed.packIcons === "boolean")
@@ -1555,6 +1642,8 @@ QtObject {
             store.rules = store.defaultRules();
         if (Array.isArray(parsed.games))
             store.games = parsed.games;
+        if (Array.isArray(parsed.hiddenGames))
+            store.hiddenGames = parsed.hiddenGames;
         if (typeof parsed.onboardingSeen === "boolean")
             store.onboardingSeen = parsed.onboardingSeen;
         store.prefsLoaded = true;
@@ -1586,7 +1675,7 @@ QtObject {
         }
 
         // Apply saved per-folder preferences to any already-mounted real folder panes (e.g. launched via II_FM_INITIAL_PATH).
-        if (store.rememberFolderView && (store.tabs ?? []).length > 0) {
+        if ((store.tabs ?? []).length > 0) {
             const list = store.tabs;
             let changed = false;
             const nextTabs = [];
@@ -1598,7 +1687,8 @@ QtObject {
                     const curLoc = (p.history && p.history.length > 0)
                         ? p.history[Math.max(0, Math.min(p.idx ?? 0, p.history.length - 1))]
                         : "home";
-                    const patch = store._folderPrefPatch(curLoc);
+                    // The tab was made before the preferences were read, with the built-in ones.
+                    const patch = Object.assign({ view: store.defaultView, tile: store.defaultTileSize, sort: store.defaultSort, dir: store.defaultSortDir }, store._folderPrefPatch(curLoc));
                     if (Object.keys(patch).length > 0) {
                         nextPanes.push(Object.assign({}, p, patch));
                         changed = true;
@@ -1640,6 +1730,10 @@ QtObject {
             smoothScroll: store.smoothScroll,
             uiScale: store.uiScale,
             sidebarScale: store.sidebarScale,
+            sidebarWidth: store.sidebarWidth,
+            sidebarDensity: store.sidebarDensity,
+            sidebarClipboard: store.sidebarClipboard,
+            dateGroups: store.dateGroups,
             simpleIcons: store.simpleIcons,
             packIcons: store.packIcons,
             searchOnType: store.searchOnType,
@@ -1659,6 +1753,7 @@ QtObject {
             workspaces: store.workspaces,
             rules: store.rules,
             games: store.games,
+            hiddenGames: store.hiddenGames,
             onboardingSeen: store.onboardingSeen
         }, null, 2);
         Quickshell.execDetached([
@@ -2595,39 +2690,63 @@ QtObject {
         store.scheduleSave();
     }
 
-    function mergeImportedGames(importedList): int {
-        const incoming = Array.isArray(importedList) ? importedList : [];
-        const cur = (store.games ?? []).slice();
-        const existing = {};
-        for (let i = 0; i < cur.length; i++)
-            existing[String(cur[i].id)] = i;
+    property var hiddenGames: []              // ids of found games that were removed from the library
+    /// The library as it was read from this machine (games_helper.py): what is new comes in, what is
+    /// gone leaves, and what was set here stays. Returns how many are new.
+    function mergeImportedGames(found, reach): int {
+        const incoming = Fmt.asList(found).filter(g => g?.id);
+        const ids = new Set(incoming.map(g => String(g.id)));
+        const old = {};
+        for (const g of store.games ?? [])
+            old[g.id] = g;
+        const next = (store.games ?? []).filter(g => !ids.has(g.id) && !store._gameGone(g, reach));
         let added = 0;
-        for (let i = 0; i < incoming.length; i++) {
-            const g = incoming[i];
-            if (!g || !g.id)
+        for (const g of incoming) {
+            if (store.hiddenGames.includes(g.id))
                 continue;
-            const key = String(g.id);
-            if (existing[key] !== undefined) {
-                // Update playtime/size/last from Steam while keeping user fav/hue
-                const prev = cur[existing[key]];
-                cur[existing[key]] = Object.assign({}, prev, {
-                    appid: g.appid || prev.appid || "",
-                    source: g.source || prev.source || "",
-                    size: g.size || prev.size,
-                    playtime: Math.max(Number(prev.playtime || 0), Number(g.playtime || 0)),
-                    last: g.last || prev.last,
-                    folder: g.folder || prev.folder,
-                    cover: g.cover || prev.cover || "",
-                    launch: g.launch || prev.launch || ""
-                });
-            } else {
-                cur.push(g);
+            // The same game may have been known by another launcher's id.
+            const before = old[g.id] ?? Fmt.asList(g.aka).map(id => old[id]).find(Boolean);
+            if (!before) {
+                next.push(g);
                 added++;
+                continue;
             }
+            // Versions before this wrote the file's date as when it was played.
+            const played = Number(before.last || 0) === Number(g.added || -1) ? 0 : Number(before.last || 0);
+            next.push(Object.assign({}, g, {
+                fav: !!before.fav,
+                hue: before.hue || g.hue,
+                last: Math.max(played, Number(g.last || 0)),
+                playtime: Math.max(Number(before.playtime || 0), Number(g.playtime || 0)),
+                cover: g.cover || before.cover || ""
+            }));
         }
-        store.games = cur;
-        store.scheduleSave();
+        store._setGames(next);
         return added;
+    }
+    function _gameGone(g, reach): bool {
+        const [kind, rest] = [String(g?.id ?? "").split(":")[0], String(g?.id ?? "").split(":").slice(1).join(":")];
+        if (kind === "steam")
+            return !!reach?.steam?.complete && !Fmt.asList(reach.steam.elsewhere).includes(rest);
+        if (kind === "lutris")
+            return !!reach?.lutris;
+        if (kind === "emu" && rest.startsWith("/"))
+            return !!reach?.emu?.complete && Fmt.asList(reach.emu.roots).some(root => rest.startsWith(`${root}/`));
+        return false; // added by hand
+    }
+    /// `covers` is { id: path }, "" for a game that has none.
+    function setGameCovers(covers): void {
+        store._setGames((store.games ?? []).map(g => covers?.[g.id] === undefined || covers[g.id] === (g.cover ?? "") ? g : Object.assign({}, g, { cover: covers[g.id] })));
+    }
+    function _setGames(next): void {
+        if (JSON.stringify(next) === JSON.stringify(store.games))
+            return;
+        store.games = next;
+        store.scheduleSave();
+    }
+    function restoreGames(): void {
+        store.hiddenGames = [];
+        store.scheduleSave();
     }
 
     function patchGame(id: string, patch): void {
@@ -2644,11 +2763,22 @@ QtObject {
     }
 
     function removeGame(id: string): void {
-        store.games = (store.games ?? []).filter(g => g && g.id !== id);
+        const at = (store.games ?? []).findIndex(g => g?.id === id);
+        if (at < 0)
+            return;
+        const game = store.games[at];
+        store.games = store.games.filter(g => g && g.id !== id);
+        // One that was found here would be back at the next look.
+        store.hiddenGames = store.hiddenGames.filter(x => x !== id).concat([id]);
         if (store.gameSel === id)
             store.gameSel = "";
         store.scheduleSave();
-        store.showToast(Translation.tr("Removed from library"), "bookmark_remove", "", null);
+        store.showToast(Translation.tr("Removed from library"), "bookmark_remove", Translation.tr("Undo"), () => {
+            store.hiddenGames = store.hiddenGames.filter(x => x !== id);
+            const next = store.games.slice();
+            next.splice(at, 0, game);
+            store._setGames(next);
+        });
     }
 
     function launchGame(gameObj): void {
